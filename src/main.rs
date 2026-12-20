@@ -593,6 +593,7 @@ impl App {
             for f in &m.files {
                 std::fs::remove_file(f)?;
             }
+            models::prune_helpers();
         }
         self.models = models::rank(&self.hw, &models::installed());
         Ok(())

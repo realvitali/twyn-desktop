@@ -135,15 +135,42 @@ pub struct Installed {
     pub bytes: u64,
 }
 
+/// A model's helper files on disk, wherever they are downloaded to (here: its draft helper).
+fn helper_paths(m: &CatalogModel) -> Vec<PathBuf> {
+    m.draft
+        .iter()
+        .map(|d| dir().join(file_name(&d.url)))
+        .collect()
+}
+
+/// Delete helper files that no installed model needs anymore, after a model is removed. A
+/// helper two models share stays while either is installed.
+pub fn prune_helpers() {
+    let cat = catalog();
+    let installed: Vec<String> = installed().into_iter().map(|m| m.name).collect();
+    let needed: Vec<PathBuf> = cat
+        .iter()
+        .filter(|m| installed.contains(&m.id))
+        .flat_map(helper_paths)
+        .collect();
+    for path in cat.iter().flat_map(helper_paths) {
+        if !needed.contains(&path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 pub fn installed() -> Vec<Installed> {
     let cat = catalog();
+    // Helper files sit next to the models but aren't models of their own.
+    let helpers: Vec<PathBuf> = cat.iter().flat_map(helper_paths).collect();
     std::fs::read_dir(dir())
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
             let path = e.path();
-            if path.extension()? != "gguf" {
+            if path.extension()? != "gguf" || helpers.contains(&path) {
                 return None;
             }
             let file = path.file_name()?.to_string_lossy().to_string();
@@ -245,6 +272,31 @@ fn split_files() {
     let m = catalog().into_iter().find(|m| m.id == "qwen4-35b").unwrap();
     assert_eq!(m.parts().len(), 3);
     assert_eq!(m.parts().iter().map(|p| p.bytes).sum::<u64>(), m.bytes);
+}
+
+#[test]
+fn helpers_are_not_models() {
+    let home = std::env::temp_dir().join(format!("twyn-helpers-{}", std::process::id()));
+    crate::engine::TEST_HOME.with(|h| *h.borrow_mut() = Some(home.clone()));
+    std::fs::create_dir_all(dir()).unwrap();
+    let m = catalog()
+        .into_iter()
+        .find(|m| m.draft.is_some() && m.parts.is_empty())
+        .expect("a one-file model with a draft helper");
+    let model = dir().join(m.file());
+    let helper = helper_paths(&m).remove(0);
+    for f in [&model, &helper] {
+        std::fs::write(f, b"x").unwrap();
+    }
+    let names: Vec<String> = installed().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, vec![m.id.clone()]);
+    // The helper stays while its model is installed, and goes with it.
+    prune_helpers();
+    assert!(helper.is_file());
+    std::fs::remove_file(&model).unwrap();
+    prune_helpers();
+    assert!(!helper.exists());
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 /// Fetch a model's draft helper if it has one that isn't downloaded yet, so people who had

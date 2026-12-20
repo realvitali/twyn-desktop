@@ -383,7 +383,8 @@ impl Server {
         let port = std::net::TcpListener::bind("127.0.0.1:0")?
             .local_addr()?
             .port();
-        let size = std::fs::metadata(model_path).map_or(0, |m| m.len());
+        // Every part of a split model: its first part alone can be almost empty.
+        let size = crate::models::size_on_disk(model_path);
         let context = context_size(hw, model_path, size, quantized);
         let mut raw = [0u8; 16];
         getrandom::fill(&mut raw).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -551,7 +552,7 @@ fn context_for_real_models() {
         .filter(|p| !p.is_empty())
     {
         let path = Path::new(path);
-        let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+        let bytes = crate::models::size_on_disk(path);
         let shape = crate::gguf::shape(path);
         println!(
             "{:.1} GB  {:?}\n    here: {}  ·  4 GB laptop: {}",

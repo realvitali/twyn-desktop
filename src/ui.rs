@@ -623,7 +623,11 @@ fn version_tag(f: &mut Frame, app: &App, line: Rect, hint_width: usize) {
     if !app.routines.alert.is_empty() && app.run.is_none() {
         return;
     }
-    let tag = format!("v{}", crate::changelog::VERSION);
+    // A newer version is worth pointing out; Settings has the Update row.
+    let (tag, color) = match app.updates.waiting() {
+        Some(v) => (format!("{v} is out · Settings"), th().accent),
+        None => (format!("v{}", crate::changelog::VERSION), th().dim),
+    };
     let w = tag.width() as u16;
     // Room to the right of the centered hint, keeping a gap of two on each side.
     let free = (line.width as usize).saturating_sub(hint_width) / 2;
@@ -631,7 +635,7 @@ fn version_tag(f: &mut Frame, app: &App, line: Rect, hint_width: usize) {
         return;
     }
     f.render_widget(
-        Paragraph::new(tag.fg(th().dim)),
+        Paragraph::new(tag.fg(color)),
         Rect {
             x: line.right() - w - 1,
             width: w,

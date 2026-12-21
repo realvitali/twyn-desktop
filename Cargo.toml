@@ -1,6 +1,13 @@
+[workspace]
+members = [".", "desktop"]
+
+[workspace.package]
+# One version for the terminal app and the desktop app; releases are tagged with it.
+version = "0.0.2-alpha"
+
 [package]
 name = "twyn"
-version = "0.0.1-alpha"
+version.workspace = true
 edition = "2024"
 rust-version = "1.91"
 license = "MIT"
@@ -10,7 +17,7 @@ repository = "https://github.com/realvitali/twyn-desktop"
 keywords = ["ai", "llm", "local", "assistant", "tui"]
 categories = ["command-line-utilities"]
 # Only what the app is built from; maintainer notes and tooling stay out of the package.
-include = ["src/**/*.rs", "Cargo.toml", "Cargo.lock", "engine.json", "models.json", "CHANGELOG.md", "LICENSE", "README.md"]
+include = ["src/**/*.rs", "Cargo.toml", "Cargo.lock", "engine.json", "models.json", "release-key.pub", "CHANGELOG.md", "LICENSE", "README.md"]
 
 [dependencies]
 anyhow = "1"
@@ -20,7 +27,7 @@ fs2 = "0.4"
 ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }
 crossterm = "0.28"
 rusqlite = {version="0.33",features=["bundled"]}
-tokio = {version="1",features=["rt-multi-thread","macros","sync","process","time","io-util"]}
+tokio = {version="1",features=["rt-multi-thread","macros","sync","process","time","io-util","net"]}
 libc = "0.2"
 sha2 = "0.10"
 flate2 = "1"
@@ -35,6 +42,11 @@ dirs = "6"
 unicode-width = "0.2"
 dom_smoothie = "0.20"
 tui-textarea = "0.7"
+semver = "1"
+minisign-verify = "0.2"
+base64 = "0.22"
+self-replace = "1"
+if-addrs = "0.13"
 
 [profile.release]
 # Keep function names so crash reports show where it happened (the panic gives file:line).

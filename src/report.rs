@@ -185,19 +185,47 @@ fn copy(text: &str) -> bool {
     false
 }
 
-/// When Twyn itself crashes: put the terminal back, save and copy a report, explain what to
-/// do in plain words, and keep the window open until it's read. Crashes in background tasks
-/// are only recorded, since Twyn keeps running.
-pub fn install_crash_handler() {
-    std::panic::set_hook(Box::new(|info| {
+/// A new GitHub issue for feedback, with the version filled in.
+pub fn feedback_url() -> String {
+    let version = crate::changelog::VERSION;
+    let title = format!("Twyn {version} feedback");
+    let body = format!(
+        "What broke, or what you'd like to see:\n\n\n\n--\nTwyn {version} on {}\n(Please leave out anything private.)",
+        std::env::consts::OS
+    );
+    format!(
+        "https://github.com/{}/issues/new?title={}&body={}",
+        crate::update::REPO,
+        percent(&title),
+        percent(&body)
+    )
+}
+
+fn percent(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// When Twyn itself crashes: save and copy a report, then `tell` the user where it is and
+/// what to do (each app tells in its own way). Crashes in background tasks are only
+/// recorded, since Twyn keeps running.
+pub fn install_crash_handler(tell: fn(&std::path::Path, bool)) {
+    std::panic::set_hook(Box::new(move |info| {
         let crash = format!("{info}\n\n{}", std::backtrace::Backtrace::force_capture());
         crate::log_error(&anyhow::anyhow!("crash: {info}"));
         if std::thread::current().name() != Some("main") {
             return;
         }
-        ratatui::restore();
         let (path, copied) = send(Some(&crash));
-        explain("Twyn crashed. Sorry about that!", &path, copied);
+        tell(&path, copied);
     }));
 }
 

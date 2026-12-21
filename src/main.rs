@@ -1,43 +1,29 @@
-mod changelog;
-mod checks;
 mod cli;
-mod download;
-mod engine;
-mod gguf;
-mod hardware;
 mod install;
-mod local;
-mod models;
 mod onboard;
-mod persona;
-mod report;
-mod routines;
-mod servers;
+mod panel;
 mod settings;
 mod telemetry;
-mod tools;
 mod ui;
 use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode as K, KeyEventKind, KeyModifiers};
 use local::Update;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
+use twyn::{
+    changelog, checks, download, engine, hardware, intro, local, log_error, models, now, persona,
+    report, routines, sensors, servers, store, tools, update,
+};
 
-pub struct Chat {
-    id: i64,
-    title: String,
-    draft: String,
-    updated: i64,
-    turns: Vec<(String, String)>,
-}
+use store::Chat;
 pub struct Run {
     /// None while the message waits for the model to finish loading.
     task: Option<JoinHandle<()>>,
@@ -212,7 +198,7 @@ pub struct Setup {
     progress: mpsc::UnboundedReceiver<download::Step>,
     percent: Option<u64>,
     /// The running engine, plus this machine's measured prompt-reading speed.
-    task: JoinHandle<Result<(engine::Server, Option<f64>)>>,
+    task: JoinHandle<Result<engine::Prepared>>,
 }
 /// Everything the debug panel shows that isn't already elsewhere in App.
 #[derive(Default)]
@@ -228,6 +214,37 @@ pub struct Debug {
     requests: u32,
     errors: u32,
 }
+/// Looking for, downloading and installing a new version of Twyn.
+#[derive(Default)]
+pub enum Updates {
+    #[default]
+    Idle,
+    /// `asked` when the user asked for it (an automatic check stays quiet unless it finds one).
+    Checking {
+        task: JoinHandle<Result<Option<update::Release>>>,
+        asked: bool,
+    },
+    UpToDate,
+    Available(update::Release),
+    Installing {
+        version: String,
+        progress: mpsc::UnboundedReceiver<download::Step>,
+        percent: Option<u64>,
+        task: JoinHandle<Result<std::path::PathBuf>>,
+    },
+    /// Installed this version; it runs from the next start.
+    Installed(String),
+    Failed(String),
+}
+impl Updates {
+    /// The newer version waiting to be installed, if any.
+    pub fn waiting(&self) -> Option<&str> {
+        match self {
+            Updates::Available(r) => Some(&r.version),
+            _ => None,
+        }
+    }
+}
 pub struct App {
     onboard: Option<onboard::Onboard>,
     settings: settings::State,
@@ -236,7 +253,7 @@ pub struct App {
     me_from_settings: bool,
     /// A new chat is waiting for the twyn's greeting.
     greet_pending: bool,
-    routines: routines::Panel,
+    routines: panel::Panel,
     db: Connection,
     chats: Vec<Chat>,
     screen: Screen,
@@ -261,66 +278,15 @@ pub struct App {
     benches: HashMap<String, checks::Bench>,
     /// A message for the Models screen.
     note: String,
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+    updates: Updates,
+    /// Automatic update checks are on.
+    auto_update: bool,
 }
 
 fn load(db: Connection) -> Result<App> {
-    routines::init(&db)?;
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, title TEXT DEFAULT 'New chat', draft TEXT DEFAULT '', model TEXT DEFAULT '');
-         CREATE TABLE IF NOT EXISTS turn(chat INTEGER, q TEXT, a TEXT);
-         CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);",
-    )?;
-    // Older databases lack the activity time.
-    let has_updated: bool = db
-        .prepare("SELECT 1 FROM pragma_table_info('chat') WHERE name='updated'")?
-        .exists([])?;
-    if !has_updated {
-        db.execute_batch("ALTER TABLE chat ADD COLUMN updated INTEGER DEFAULT 0")?;
-    }
-    // Long chats keep a running summary of their older part, and how many turns it covers.
-    let has_summary: bool = db
-        .prepare("SELECT 1 FROM pragma_table_info('chat') WHERE name='summary'")?
-        .exists([])?;
-    if !has_summary {
-        db.execute_batch(
-            "ALTER TABLE chat ADD COLUMN summary TEXT DEFAULT '';
-             ALTER TABLE chat ADD COLUMN summary_upto INTEGER DEFAULT 0;",
-        )?;
-    }
-    // Chats that never got a message are clutter.
-    // (A greeting from the twyn alone doesn't count as a conversation.)
-    db.execute_batch(
-        "DELETE FROM chat WHERE draft='' AND id NOT IN (SELECT chat FROM turn WHERE q != '');
-         DELETE FROM turn WHERE chat NOT IN (SELECT id FROM chat);",
-    )?;
-    let mut chats: Vec<Chat> = db
-        .prepare("SELECT id, title, draft, updated FROM chat ORDER BY updated DESC, id DESC")?
-        .query_map([], |r| {
-            Ok(Chat {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                draft: r.get(2)?,
-                updated: r.get(3)?,
-                turns: vec![],
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    for chat in &mut chats {
-        chat.turns = db
-            .prepare("SELECT q, a FROM turn WHERE chat=? ORDER BY rowid")?
-            .query_map([chat.id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-    }
-    let get = |k: &str| -> Option<String> {
-        db.query_row("SELECT v FROM kv WHERE k=?", [k], |r| r.get(0))
-            .ok()
-    };
+    store::tidy(&db)?;
+    let chats = store::chats(&db)?;
+    let get = |k: &str| store::get(&db, k);
     let hw = hardware::Hardware::detect();
     let onboard = get("intro_seen")
         .is_none()
@@ -353,7 +319,6 @@ fn load(db: Connection) -> Result<App> {
         me_from_settings: false,
         greet_pending: false,
         routines: Default::default(),
-        db,
         chats,
         screen,
         model,
@@ -372,14 +337,15 @@ fn load(db: Connection) -> Result<App> {
         test_after_load: None,
         benches,
         note: String::new(),
+        updates: Updates::Idle,
+        auto_update: update::automatic(&db),
+        db,
     })
 }
 
 impl App {
     fn set(&self, k: &str, v: &str) -> Result<()> {
-        self.db
-            .execute("INSERT OR REPLACE INTO kv VALUES(?, ?)", params![k, v])?;
-        Ok(())
+        store::set(&self.db, k, v)
     }
     fn current(&self) -> Option<usize> {
         match self.screen {
@@ -389,9 +355,7 @@ impl App {
     }
     fn persist_draft(&self) -> Result<()> {
         if let Some(i) = self.current() {
-            let c = &self.chats[i];
-            self.db
-                .execute("UPDATE chat SET draft=? WHERE id=?", params![c.draft, c.id])?;
+            store::save_draft(&self.db, &self.chats[i])?;
         }
         Ok(())
     }
@@ -402,15 +366,7 @@ impl App {
         Ok(())
     }
     fn new_chat(&mut self) -> Result<()> {
-        self.db
-            .execute("INSERT INTO chat(updated) VALUES(?)", [now()])?;
-        let chat = Chat {
-            id: self.db.last_insert_rowid(),
-            title: "New chat".into(),
-            draft: String::new(),
-            updated: now(),
-            turns: vec![],
-        };
+        let chat = store::new_chat(&self.db)?;
         self.chats.insert(0, chat);
         self.open(0);
         Ok(())
@@ -492,13 +448,11 @@ impl App {
 
     fn go_home(&mut self) -> Result<()> {
         self.debug.open = false;
-        if let Some(i) = self.current() {
-            let c = &self.chats[i];
-            if c.turns.iter().all(|(q, _)| q.is_empty()) && c.draft.trim().is_empty() {
-                self.db.execute("DELETE FROM turn WHERE chat=?", [c.id])?;
-                self.db.execute("DELETE FROM chat WHERE id=?", [c.id])?;
-                self.chats.remove(i);
-            }
+        if let Some(i) = self.current()
+            && self.chats[i].is_empty()
+        {
+            store::delete_chat(&self.db, self.chats[i].id)?;
+            self.chats.remove(i);
         }
         self.screen = Screen::Home {
             selected: 0,
@@ -507,9 +461,7 @@ impl App {
         Ok(())
     }
     fn delete_chat(&mut self, i: usize) -> Result<()> {
-        let id = self.chats[i].id;
-        self.db.execute("DELETE FROM turn WHERE chat=?", [id])?;
-        self.db.execute("DELETE FROM chat WHERE id=?", [id])?;
+        store::delete_chat(&self.db, self.chats[i].id)?;
         self.chats.remove(i);
         Ok(())
     }
@@ -699,62 +651,17 @@ impl App {
         }
         // Stop the old model before loading another.
         self.engine = None;
-        // A model another app already serves: just connect to it.
-        if let Some(f) = servers::get(&self.model) {
-            persona::set_active(&f.id);
-            self.engine = Some(engine::Server::external(
-                &f.url,
-                &f.api_model,
-                &f.id,
-                f.app,
-                f.context,
-            ));
-            self.status.clear();
-            self.start_run(http.clone());
-            return;
-        }
-        let local = self.models.iter().find(|m| m.name == self.model).cloned();
-        let pick = models::catalog()
+        let model_label = models::catalog()
             .into_iter()
-            .find(|m| m.id == self.model)
-            .unwrap_or_else(|| models::recommend(&self.hw));
-        let model_label = local.as_ref().map_or(pick.label.clone(), |m| {
-            models::catalog()
-                .into_iter()
-                .find(|c| c.id == m.name)
-                .map_or(m.name.clone(), |c| c.label)
-        });
-        // This machine's last measured reading speed makes the warm-up estimate honest.
-        let tps: f64 = self
-            .db
-            .query_row("SELECT v FROM kv WHERE k='prompt_tps'", [], |r| {
-                r.get::<_, String>(0)
-            })
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(40.0);
+            .find(|c| c.id == self.model)
+            .map(|c| c.label)
+            .or_else(|| servers::get(&self.model).map(|f| f.api_model))
+            .unwrap_or_else(|| self.model.clone());
+        // What earlier start-ups measured here keeps the progress estimates honest.
+        let hints = store::hints(&self.db, &self.model);
         let (tx, progress) = mpsc::unbounded_channel();
-        let (http, hw) = (http.clone(), self.hw.clone());
-        let task = tokio::spawn(async move {
-            let model = match local {
-                Some(m) => m,
-                None => {
-                    models::download(&http, &pick, &tx).await?;
-                    models::installed()
-                        .into_iter()
-                        .find(|m| m.name == pick.id)
-                        .context("Downloaded model is missing")?
-                }
-            };
-            persona::set_active(&model.name);
-            models::ensure_draft(&http, &model.name, &tx).await;
-            let draft = models::draft(&model.name);
-            let server =
-                engine::Server::start(&http, &model.path, &model.name, draft, &hw, &tx).await?;
-            let at = server.endpoint();
-            let measured = local::warm_up(&http, &at, tps, &tx).await;
-            Ok((server, measured))
-        });
+        let (http, hw, id) = (http.clone(), self.hw.clone(), self.model.clone());
+        let task = tokio::spawn(async move { engine::prepare(&http, &hw, &id, hints, &tx).await });
         self.status.clear();
         self.setup = Some(Setup {
             model: model_label,
@@ -789,13 +696,10 @@ impl App {
         }
         let s = self.setup.take().unwrap();
         match s.task.await {
-            Ok(Ok((server, measured))) => {
-                if let Some(tps) = measured {
-                    self.set("prompt_tps", &format!("{tps:.1}"))?;
-                }
-                self.model = server.model.clone();
-                self.set("model", &self.model)?;
-                self.engine = Some(server);
+            Ok(Ok(prepared)) => {
+                store::prepared(&self.db, &prepared)?;
+                self.model = prepared.server.model.clone();
+                self.engine = Some(prepared.server);
                 self.models = models::rank(&self.hw, &models::installed());
                 self.status.clear();
                 // A message sent during loading goes out now.
@@ -876,82 +780,101 @@ impl App {
         run.rx = Some(rx);
         run.start = Instant::now();
     }
-    /// What chat `i` remembers beyond its recent turns: the model's context size and the
-    /// running summary of its older part, plus how many turns that summary covers.
+    /// What chat `i` remembers beyond its recent turns: its running summary, and how many
+    /// turns that summary covers.
     fn memory(&self, i: usize) -> (local::Memory, usize) {
-        let (summary, upto): (String, i64) = self
-            .db
-            .query_row(
-                "SELECT summary, summary_upto FROM chat WHERE id=?",
-                [self.chats[i].id],
-                |r| {
-                    Ok((
-                        r.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                        r.get(1)?,
-                    ))
-                },
-            )
-            .unwrap_or_default();
-        let context = self.engine.as_ref().map_or(4096, |e| e.context);
-        (local::Memory { context, summary }, upto.max(0) as usize)
+        let context = self.engine.as_ref().map_or(4096, |e| e.endpoint().context);
+        store::memory(&self.db, self.chats[i].id, context)
     }
 
-    /// When a chat outgrows what the model can hold, fold the turns that no longer fit into its
-    /// running summary, in the background, so nothing said earlier is lost.
+    /// Fold the older part of chat `i` into its summary when it no longer fits, in the background.
     fn compact(&self, i: usize) {
-        static BUSY: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
-        let Some(e) = &self.engine else { return };
-        let c = &self.chats[i];
-        let (memory, upto) = self.memory(i);
-        let start = local::window_start(&c.turns, &memory, "");
-        if start <= upto {
+        if let Some(e) = &self.engine {
+            store::compact(&self.db, &self.chats[i], e.endpoint());
+        }
+    }
+
+    /// Ask GitHub whether a newer version is out. `asked` when the user asked (Settings).
+    fn check_updates(&mut self, http: &reqwest::Client, asked: bool) {
+        if matches!(
+            self.updates,
+            Updates::Checking { .. } | Updates::Installing { .. } | Updates::Installed(_)
+        ) {
             return;
         }
-        // A batch the summarizer can read in one go; the rest folds in on later replies.
-        let room = memory.context.max(4096) as usize * 3 / 2;
-        let mut used = 0;
-        let batch: Vec<(String, String)> = c.turns[upto..start]
-            .iter()
-            .take_while(|(q, a)| {
-                used += q.len() + a.len();
-                used <= room
-            })
-            .cloned()
-            .collect();
-        let batch = if batch.is_empty() {
-            c.turns[upto..upto + 1].to_vec()
-        } else {
-            batch
+        let http = http.clone();
+        let task = tokio::spawn(async move { update::check(&http).await });
+        self.updates = Updates::Checking { task, asked };
+    }
+
+    /// Download and install the waiting version, when this copy can update itself.
+    fn install_update(&mut self, http: &reqwest::Client) {
+        let Updates::Available(release) = &self.updates else {
+            return;
         };
-        {
-            let mut busy = BUSY.lock().unwrap_or_else(|p| p.into_inner());
-            if busy.contains(&c.id) {
-                return;
-            }
-            busy.push(c.id);
+        if !release.installable() {
+            return;
         }
-        let (id, at, covered) = (c.id, e.endpoint(), upto + batch.len());
-        tokio::spawn(async move {
-            let http = reqwest::Client::new();
-            match local::compact(&http, &at, &memory.summary, &batch).await {
-                Ok(summary) => {
-                    let saved = Connection::open(engine::data_dir().join("chats.sqlite3"))
-                        .and_then(|db| {
-                            db.execute(
-                                "UPDATE chat SET summary=?, summary_upto=? WHERE id=?",
-                                params![summary, covered as i64, id],
-                            )
-                        });
-                    if let Err(e) = saved {
-                        log_error(&anyhow::anyhow!("saving a chat summary: {e}"));
+        let (release, http) = (release.clone(), http.clone());
+        let (tx, progress) = mpsc::unbounded_channel();
+        let version = release.version.clone();
+        let task = tokio::spawn(async move { update::install(&http, &release, &tx).await });
+        self.updates = Updates::Installing {
+            version,
+            progress,
+            percent: None,
+            task,
+        };
+    }
+
+    async fn poll_updates(&mut self) -> Result<()> {
+        match &mut self.updates {
+            Updates::Checking { task, asked } if task.is_finished() => {
+                let asked = *asked;
+                let Updates::Checking { task, .. } = std::mem::take(&mut self.updates) else {
+                    unreachable!()
+                };
+                self.updates = match task.await? {
+                    Ok(Some(r)) => Updates::Available(r),
+                    Ok(None) => Updates::UpToDate,
+                    // An automatic check that fails (offline, say) just tries again tomorrow.
+                    Err(e) if asked => Updates::Failed(format!("{e:#}")),
+                    Err(e) => {
+                        log_error(&e.context("update check"));
+                        Updates::Idle
+                    }
+                };
+                update::checked(&self.db)?;
+            }
+            Updates::Installing {
+                progress,
+                percent,
+                task,
+                ..
+            } => {
+                while let Ok(step) = progress.try_recv() {
+                    if let Some(p) = (step.done * 100).checked_div(step.total) {
+                        *percent = Some(p);
                     }
                 }
-                Err(e) => log_error(&e.context("summarizing an older part of the chat")),
+                if task.is_finished() {
+                    let Updates::Installing { version, task, .. } =
+                        std::mem::take(&mut self.updates)
+                    else {
+                        unreachable!()
+                    };
+                    self.updates = match task.await? {
+                        Ok(_) => Updates::Installed(version),
+                        Err(e) => {
+                            log_error(&e);
+                            Updates::Failed(format!("{e:#}"))
+                        }
+                    };
+                }
             }
-            BUSY.lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .retain(|c| *c != id);
-        });
+            _ => {}
+        }
+        Ok(())
     }
 
     fn log(&mut self, line: String) {
@@ -1001,6 +924,8 @@ impl App {
                     self.routines.pending = Some((p, reply));
                     break;
                 }
+                // The terminal follows the step lines; tool events are for the desktop window.
+                Update::Tool { .. } => {}
                 Update::Activity(a) => {
                     if let Some(b) = run.browse.as_mut() {
                         match a {
@@ -1019,17 +944,10 @@ impl App {
                     run.first_token.get_or_insert(run.start.elapsed());
                     self.debug.last_ttft = run.first_token;
                     run.pieces += 1;
-                    run.text.push_str(&t)
+                    local::reply::text(&mut run.text, &t)
                 }
                 // Take back the reply being written, but keep the steps that really ran.
-                Update::Clear => {
-                    let lines: Vec<&str> = run.text.lines().collect();
-                    let keep = lines
-                        .iter()
-                        .rposition(|l| local::is_trail(l))
-                        .map_or(0, |i| i + 1);
-                    run.text = lines[..keep].iter().map(|l| format!("{l}\n")).collect();
-                }
+                Update::Clear => local::reply::clear(&mut run.text),
                 Update::Stats(t) => {
                     self.debug.last = Some(t);
                     self.debug.last_ttft = run.first_token;
@@ -1048,11 +966,7 @@ impl App {
                     } else if t.starts_with("› ") {
                         run.browse = None;
                     }
-                    if !run.text.is_empty() && !run.text.ends_with('\n') {
-                        run.text.push('\n')
-                    }
-                    run.text.push_str(&t);
-                    run.text.push('\n')
+                    local::reply::step(&mut run.text, &t);
                 }
                 Update::Ask { label, sudo, reply } => {
                     // Reuse a password the user already typed this session.
@@ -1093,46 +1007,11 @@ impl App {
                         } else {
                             c.draft.clone()
                         };
-                        let tx = self.db.transaction()?;
-                        if c.title == "New chat" && !said.is_empty() {
-                            c.title = said
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                                .chars()
-                                .take(40)
-                                .collect();
-                        }
-                        c.updated = now();
-                        if !run.opener {
-                            c.draft.clear();
-                        }
-                        tx.execute(
-                            "INSERT INTO turn VALUES(?, ?, ?)",
-                            params![c.id, said, run.text],
-                        )?;
-                        tx.execute(
-                            "UPDATE chat SET title=?, draft=?, updated=? WHERE id=?",
-                            params![c.title, c.draft, c.updated, c.id],
-                        )?;
-                        tx.commit()?;
+                        store::add_turn(&mut self.db, c, &said, &std::mem::take(&mut run.text))?;
                         // Learn about the user from what they said, in the background.
-                        if local::personal(&said)
-                            && let Some(e) = &self.engine
-                        {
-                            let at = e.endpoint();
-                            let said = said.clone();
-                            tokio::spawn(async move {
-                                let http = reqwest::Client::new();
-                                match local::learn(&http, &at, &said).await {
-                                    Ok(facts) => facts.iter().for_each(|f| {
-                                        let _ = persona::remember(f);
-                                    }),
-                                    Err(e) => log_error(&e.context("memory pass")),
-                                }
-                            });
+                        if let Some(e) = &self.engine {
+                            store::learn(&said, e.endpoint());
                         }
-                        c.turns.push((said, std::mem::take(&mut run.text)));
                         // Most recent chat first on the home screen.
                         let chat = self.chats.remove(i);
                         self.chats.insert(0, chat);
@@ -1154,18 +1033,6 @@ impl App {
     }
 }
 
-/// Errors go to twyn.log next to the chats, so failures can be diagnosed later.
-pub fn log_error(e: &anyhow::Error) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(engine::data_dir().join("twyn.log"))
-    {
-        let _ = writeln!(f, "{} {e:#}", now());
-    }
-}
-
 /// Draw one frame as a single update: the terminal shows it all at once and the cursor
 /// never flickers across the screen while it's being written.
 fn frame(t: &mut ratatui::DefaultTerminal, draw: impl FnOnce(&mut ratatui::Frame)) -> Result<()> {
@@ -1182,8 +1049,12 @@ fn frame(t: &mut ratatui::DefaultTerminal, draw: impl FnOnce(&mut ratatui::Frame
 async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
     let http = local::client()?;
     app.refresh(&http);
+    if update::due(&app.db) {
+        app.check_updates(&http, false);
+    }
     loop {
         app.update()?;
+        app.poll_updates().await?;
         app.poll_engine(&http).await?;
         app.poll_models(&http).await?;
         let ep = app
@@ -1237,6 +1108,10 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             frame(t, |f| ui::draw(f, &app))?;
         }
         let busy = app.run.is_some()
+            || matches!(
+                app.updates,
+                Updates::Checking { .. } | Updates::Installing { .. }
+            )
             || app.setup.is_some()
             || app.download.is_some()
             || app.bench.is_some()
@@ -1343,6 +1218,14 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                         app.set("theme", name)?;
                     }
                     settings::Action::Models => app.open_models(None),
+                    settings::Action::AutoUpdate => {
+                        app.auto_update = !app.auto_update;
+                        update::set_automatic(&app.db, app.auto_update)?;
+                    }
+                    settings::Action::Update => match app.updates {
+                        Updates::Available(_) => app.install_update(&http),
+                        _ => app.check_updates(&http, true),
+                    },
                     settings::Action::Report => {
                         let (path, copied) = report::send(None);
                         app.settings.note = format!(
@@ -1496,17 +1379,7 @@ fn onboard_key(app: &mut App, http: &reqwest::Client, key: K) -> Result<()> {
 /// Erase everything Twyn keeps (and only that), then start over as a brand-new user.
 /// Open a new GitHub issue in the browser, with the version filled in.
 fn open_feedback() -> Result<()> {
-    let title = format!("Twyn {} feedback", changelog::VERSION);
-    let body = format!(
-        "What broke, or what you'd like to see:\n\n\n\n--\nTwyn {} on {}\n(Please leave out anything private.)",
-        changelog::VERSION,
-        std::env::consts::OS
-    );
-    let url = format!(
-        "https://github.com/realvitali/twyn-desktop/issues/new?title={}&body={}",
-        percent(&title),
-        percent(&body)
-    );
+    let url = report::feedback_url();
     let mut cmd = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
         c.arg(&url);
@@ -1533,20 +1406,6 @@ fn open_feedback() -> Result<()> {
     Ok(())
 }
 
-/// Percent-encode a query value in a link.
-fn percent(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 fn factory_reset(mut app: App) -> Result<App> {
     if let Some(r) = app.run.take()
         && let Some(t) = r.task
@@ -1561,73 +1420,10 @@ fn factory_reset(mut app: App) -> Result<App> {
     }
     // Stops the engine (it's killed when dropped) and closes the database.
     drop(app);
-    // Only what Twyn itself creates: its data folder can be moved (TWYN_HOME), so anything
-    // else in it is someone else's. The installed program itself stays; it's running.
-    let root = engine::data_dir();
-    for name in TWYN_FILES {
-        let path = root.join(name);
-        if !path.exists() && !path.is_symlink() {
-            continue;
-        }
-        // A link (like a shared models folder) is removed, never what it points to.
-        let erase = || {
-            if path.is_dir() && !path.is_symlink() {
-                std::fs::remove_dir_all(&path)
-            } else {
-                std::fs::remove_file(&path)
-            }
-        };
-        // The stopped engine can hold its files for a moment (Windows won't delete them).
-        let mut gone = erase();
-        for _ in 0..20 {
-            if gone.is_ok() || !path.exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-            gone = erase();
-        }
-        if path.exists() {
-            gone.with_context(|| format!("Couldn't erase {}", path.display()))?;
-        }
-    }
+    store::erase_all()?;
     // On Windows the Desktop and Start menu shortcuts are Twyn's too.
     install::remove_shortcuts();
-    load(prepare_data_dir()?)
-}
-
-/// Everything Twyn keeps in its data folder, for factory reset to erase.
-const TWYN_FILES: &[&str] = &[
-    "chats.sqlite3",
-    "chats.sqlite3-wal",
-    "chats.sqlite3-shm",
-    "chats.sqlite3-journal",
-    "models",
-    "engine",
-    "downloads",
-    "twyns",
-    "ME.md",
-    "twyn.log",
-    "engine.log",
-    "askpass",
-];
-
-/// Create Twyn's private data folder and its sudo helper, and open the database.
-fn prepare_data_dir() -> Result<Connection> {
-    let root = engine::data_dir();
-    std::fs::create_dir_all(&root).context("Can't create Twyn's data folder")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
-        // Helper that hands sudo the password typed in Twyn, without it touching the terminal.
-        let askpass = tools::askpass_path();
-        std::fs::write(&askpass, "#!/bin/sh\nprintf '%s\\n' \"$TWYN_SUDO_PW\"\n")?;
-        std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let db = Connection::open(root.join("chats.sqlite3"))?;
-    // Overwrite deleted rows so a removed chat can't be read back out of the file.
-    db.execute_batch("PRAGMA secure_delete = ON;")?;
-    Ok(db)
+    load(store::open()?)
 }
 
 fn models_key(
@@ -1832,7 +1628,11 @@ fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize)
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
-    report::install_crash_handler();
+    report::install_crash_handler(|path, copied| {
+        // Out of full-screen mode, then explain and keep the window open until it's read.
+        ratatui::restore();
+        report::explain("Twyn crashed. Sorry about that!", path, copied);
+    });
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
@@ -1885,26 +1685,22 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
-    let db = prepare_data_dir()?;
+    let db = store::open()?;
     if args.get(1).is_some_and(|a| a == "ask") {
         drop(db);
         return cli::ask(&args[2..]).await;
     }
     // One window at a time, so two copies don't each start an engine for the same model.
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(engine::data_dir().join("twyn.lock"))?;
-    if fs2::FileExt::try_lock_exclusive(&lock).is_err() {
+    let Some(_lock) = store::lock()? else {
         println!("Twyn is already open in another window. Close it first.");
         return Ok(());
-    }
+    };
     if let Some(theme) = value("--theme") {
         db.execute_batch("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)")?;
         db.execute("INSERT OR REPLACE INTO kv VALUES('theme', ?)", [&theme])?;
     }
     // Models the user already runs elsewhere (TabbyAPI, Ollama, LM Studio) can be used as is.
+    servers::remember(store::known_servers(&db));
     servers::detect(&local::client()?).await;
     let mut app = load(db)?;
     if args.iter().any(|a| a == "--debug") && app.onboard.is_none() {

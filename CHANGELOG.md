@@ -2,6 +2,25 @@
 
 Newest release first. Twyn shows these notes in Settings → What's new.
 
+## 0.0.2-alpha
+
+- Twyn for desktop: the same Twyn in its own window, with an installer for Windows, macOS and Linux. Double-click to install; no terminal needed. It shares chats, your Me page and your twyns with the terminal app.
+- Your twyn has a body: a piece of glass with light at its heart that bends the stars behind it. Grab it and throw it; it spins as hard as you threw and settles back on its own. Touching it makes it glow and chime.
+- It shows what it's doing. It becomes a globe while it searches the web, a page while it reads or writes a file, and gets a ring of light while it runs a command, with a few words above it saying what it's on.
+- No more answers that appear and then vanish: questions that need looking up are looked up first, and replies only show once they're real answers.
+- A quiet spaceship ambience plays in the background. Settings → Sound turns it, the touch sound, or everything down or off.
+- Performance mode (Settings → Display) trades the glow and motion for less work on slower computers, and can measure what it saves on yours. It starts on for computers without a graphics card for AI and with 8 GB of memory or less.
+- A debug drawer (Ctrl+D) shows live speed, memory, processor and graphics card use, and what your twyn did step by step.
+- Updates: Twyn checks once a day for a new version and tells you when one is out. Install it from Settings with one click. Every update is checked against the project's signature before it's installed. Turn automatic checks off in Settings → Updates.
+- When you already run a model in another app, Twyn now suggests the one that's loaded and running on your graphics card, instead of simply the biggest.
+- If the app serving your model goes to sleep (TabbyAPI, Ollama or LM Studio unloading it when idle), Twyn wakes it when you write, shows real progress while it does, and your twyn sits dark until it's truly back. Twyn also remembers the address it reached your model at, so a model behind a "waker" keeps working.
+- Twyn never downloads a model you didn't choose. If your model can't be found, it tells you instead.
+
+Good to know:
+
+- Update checks ask GitHub which version is newest. Nothing about you or your chats is sent.
+- The desktop app isn't signed by Apple or Microsoft yet, so the first launch shows a warning (see the README for the one-time step).
+
 ## 0.0.1-alpha
 
 The first public preview. Expect rough edges, and keep backups of anything important.

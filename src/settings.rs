@@ -32,16 +32,20 @@ enum Row {
     Theme,
     Me,
     WhatsNew,
+    AutoUpdate,
+    Update,
     Feedback,
     Report,
     Reset,
 }
-const ROWS: [Row; 8] = [
+const ROWS: [Row; 10] = [
     Row::Name,
     Row::Model,
     Row::Theme,
     Row::Me,
     Row::WhatsNew,
+    Row::AutoUpdate,
+    Row::Update,
     Row::Feedback,
     Row::Report,
     Row::Reset,
@@ -55,6 +59,10 @@ pub enum Action {
     Models,
     Me,
     Theme(&'static str),
+    /// Turn automatic update checks on or off.
+    AutoUpdate,
+    /// Check for a new version, or install the one found.
+    Update,
     /// Open a ready-to-send feedback email to the project.
     Feedback,
     /// Save and copy a problem report for the developer.
@@ -135,6 +143,7 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
         }
         K::Left if row == Row::Theme => cycle(-1),
         K::Right if row == Row::Theme => cycle(1),
+        K::Left | K::Right | K::Char(' ') if row == Row::AutoUpdate => Action::AutoUpdate,
         K::Enter => match row {
             Row::Name => {
                 s.renaming = Some(persona::name(model).unwrap_or_default());
@@ -147,6 +156,8 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
                 s.whats_new = Some(0);
                 Action::None
             }
+            Row::AutoUpdate => Action::AutoUpdate,
+            Row::Update => Action::Update,
             Row::Feedback => Action::Feedback,
             Row::Report => Action::Report,
             Row::Reset => {
@@ -180,6 +191,14 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             Row::Theme => format!("‹ {} ›", ui::theme_name()),
             Row::Me => "your name, interests, what your twyns know".into(),
             Row::WhatsNew => format!("version {} · release notes", changelog::VERSION),
+            Row::AutoUpdate => {
+                if app.auto_update {
+                    "‹ on › · looks for a new version once a day".into()
+                } else {
+                    "‹ off › · only when you check below".into()
+                }
+            }
+            Row::Update => update_value(&app.updates),
             Row::Feedback => "tell us what broke or what you'd like".into(),
             Row::Report => "for when something goes wrong: no chats included".into(),
             Row::Reset => "erase everything and start fresh".into(),
@@ -191,6 +210,8 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         Row::Theme => "Theme",
         Row::Me => "Me",
         Row::WhatsNew => "What's new",
+        Row::AutoUpdate => "Check automatically",
+        Row::Update => "Update",
         Row::Feedback => "Send feedback",
         Row::Report => "Send a problem report",
         Row::Reset => "Factory reset Twyn",
@@ -235,11 +256,38 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let hint = if s.renaming.is_some() {
         "type a name · Enter save · Esc cancel"
     } else {
-        "↑↓ choose · Enter open · ←→ change theme · Esc home"
+        match ROWS[s.selected.min(ROWS.len() - 1)] {
+            Row::Theme => "↑↓ choose · ←→ change theme · Esc home",
+            Row::AutoUpdate => "↑↓ choose · Enter turn on or off · Esc home",
+            _ => "↑↓ choose · Enter open · Esc home",
+        }
     };
     hint_line(f, area, hint);
     if let Some(typed) = &s.confirm {
         confirm_card(f, area, typed);
+    }
+}
+
+/// The Update row: where looking for and installing a new version stands.
+fn update_value(u: &crate::Updates) -> String {
+    use crate::Updates as U;
+    match u {
+        U::Idle => format!("version {} · Enter to check now", changelog::VERSION),
+        U::Checking { .. } => "checking…".into(),
+        U::UpToDate => format!("{} is the newest version", changelog::VERSION),
+        U::Available(r) if r.installable() => format!("{} is out · Enter to install", r.version),
+        U::Available(r) if crate::update::self_updating() => {
+            format!("{} is out · download it from the releases page", r.version)
+        }
+        U::Available(r) => format!("{} is out · update your copy from source", r.version),
+        U::Installing {
+            version, percent, ..
+        } => match percent {
+            Some(p) => format!("downloading {version} · {p}%"),
+            None => format!("getting {version}…"),
+        },
+        U::Installed(v) => format!("{v} installed · restart Twyn to use it"),
+        U::Failed(e) => format!("couldn't update: {e} · Enter to try again"),
     }
 }
 

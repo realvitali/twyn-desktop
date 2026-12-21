@@ -1,0 +1,11 @@
+{
+  "name": "twyn-desktop",
+  "private": true,
+  "description": "Build tooling for Twyn's desktop app. The app itself has no JavaScript dependencies.",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

@@ -383,7 +383,8 @@ impl Server {
         let port = std::net::TcpListener::bind("127.0.0.1:0")?
             .local_addr()?
             .port();
-        let size = std::fs::metadata(model_path).map_or(0, |m| m.len());
+        // Every part of a split model: its first part alone can be almost empty.
+        let size = crate::models::size_on_disk(model_path);
         let context = context_size(hw, model_path, size, quantized);
         let mut raw = [0u8; 16];
         getrandom::fill(&mut raw).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -551,7 +552,7 @@ fn context_for_real_models() {
         .filter(|p| !p.is_empty())
     {
         let path = Path::new(path);
-        let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+        let bytes = crate::models::size_on_disk(path);
         let shape = crate::gguf::shape(path);
         println!(
             "{:.1} GB  {:?}\n    here: {}  ·  4 GB laptop: {}",
@@ -561,4 +562,119 @@ fn context_for_real_models() {
             context_size(&potato, path, bytes, true)
         );
     }
+}
+
+/// What a model's last start-up measured on this computer, to keep estimates honest.
+#[derive(Debug, Clone, Copy)]
+pub struct Hints {
+    /// Prompt reading speed, tokens a second.
+    pub prompt_tps: f64,
+    /// How long the model's server took to wake last time, in seconds.
+    pub wake_secs: f64,
+}
+
+/// A model ready to chat, and what getting it ready measured.
+pub struct Prepared {
+    pub server: Server,
+    pub prompt_tps: Option<f64>,
+    /// Seconds its server took to wake, when it had to be woken.
+    pub woke_in: Option<f64>,
+}
+
+/// Get the user's chosen model ready to chat. A model another app serves is connected to,
+/// and woken first if its server is asleep behind a waker. Otherwise whatever is missing is
+/// downloaded (only the chosen model, never a different one), the engine is started and
+/// warmed up. A served model that can't be reached fails with `servers::Asleep`.
+pub async fn prepare(
+    http: &Client,
+    hw: &Hardware,
+    model_id: &str,
+    hints: Hints,
+    progress: &Progress,
+) -> Result<Prepared> {
+    use crate::{models, persona, servers};
+    if let Some(app) = servers::app_of(model_id) {
+        if servers::get(model_id).is_none() {
+            servers::detect(http).await;
+        }
+        let woke_in = match servers::get(model_id) {
+            Some(_) => None,
+            None => Some(wake(http, app, hints.wake_secs, progress).await?),
+        };
+        servers::detect(http).await;
+        let f = servers::get(model_id).ok_or(servers::Asleep(app))?;
+        persona::set_active(&f.id);
+        let server = Server::external(&f.url, &f.api_model, &f.id, f.app, f.context);
+        return Ok(Prepared {
+            server,
+            prompt_tps: None,
+            woke_in,
+        });
+    }
+    let model = match models::installed().into_iter().find(|m| m.name == model_id) {
+        Some(m) => m,
+        None => {
+            let pick = models::catalog()
+                .into_iter()
+                .find(|m| m.id == model_id)
+                .with_context(|| {
+                    format!(
+                        "The model {model_id} isn't on this computer anymore. Choose one in Models."
+                    )
+                })?;
+            models::download(http, &pick, progress).await?;
+            models::installed()
+                .into_iter()
+                .find(|m| m.name == pick.id)
+                .context("Downloaded model is missing")?
+        }
+    };
+    persona::set_active(&model.name);
+    models::ensure_draft(http, &model.name, progress).await;
+    let draft = models::draft(&model.name);
+    let server = Server::start(http, &model.path, &model.name, draft, hw, progress).await?;
+    let at = server.endpoint();
+    let prompt_tps = crate::local::warm_up(http, &at, hints.prompt_tps, progress).await;
+    Ok(Prepared {
+        server,
+        prompt_tps,
+        woke_in: None,
+    })
+}
+
+/// Wake a served model's server through an address it was reached at before. Only an
+/// address that accepts the connection counts (a waker holds it while the model loads);
+/// progress is time against how long the last wake took, never past 95% until it answers.
+/// Returns how long it took.
+async fn wake(http: &Client, app: &'static str, expected: f64, progress: &Progress) -> Result<f64> {
+    let stage = match app {
+        "TabbyAPI" => "Waking TabbyAPI",
+        "Ollama" => "Waking Ollama",
+        _ => "Waking LM Studio",
+    };
+    for url in crate::servers::known_for(app) {
+        if !crate::servers::knock(&url).await {
+            continue;
+        }
+        let started = std::time::Instant::now();
+        let answer = http
+            .get(format!("{url}/v1/models"))
+            .timeout(Duration::from_secs(300))
+            .send();
+        tokio::pin!(answer);
+        let total = (expected.max(5.0) * 1000.0) as u64;
+        let reply = loop {
+            tokio::select! {
+                r = &mut answer => break r,
+                _ = tokio::time::sleep(Duration::from_millis(400)) => {
+                    let done = (started.elapsed().as_millis() as u64).min(total * 95 / 100);
+                    let _ = progress.send(download::Step { stage, done, total });
+                }
+            }
+        };
+        if reply.is_ok_and(|r| r.status().is_success()) {
+            return Ok(started.elapsed().as_secs_f64());
+        }
+    }
+    Err(crate::servers::Asleep(app).into())
 }

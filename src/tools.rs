@@ -201,6 +201,88 @@ pub fn label(name: &str, args: &Value) -> String {
     }
 }
 
+/// What sort of thing a tool does, so a window can show it without reading the step text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolKind {
+    Web,
+    Page,
+    Read,
+    Write,
+    Command,
+    Memory,
+    Routine,
+    Other,
+}
+
+impl ToolKind {
+    pub fn of(name: &str) -> Self {
+        match name {
+            "web_search" => Self::Web,
+            "fetch_url" => Self::Page,
+            "read_file" => Self::Read,
+            "write_file" => Self::Write,
+            "run_command" => Self::Command,
+            "remember" => Self::Memory,
+            "schedule" => Self::Routine,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// What a tool works on, short and in terms a person recognises: the site, the file's name,
+/// or the search words. Commands and remembered facts stay unnamed (they can be long or private).
+pub fn target(name: &str, args: &Value) -> String {
+    match ToolKind::of(name) {
+        ToolKind::Web => short(arg(args, "query"), 40),
+        ToolKind::Page => host(arg(args, "url")),
+        ToolKind::Read | ToolKind::Write => {
+            let path = expand(arg(args, "path"));
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            short(&name, 40)
+        }
+        ToolKind::Command => "a command".into(),
+        ToolKind::Memory | ToolKind::Routine | ToolKind::Other => String::new(),
+    }
+}
+
+/// A site's name from its address, without "www.". Addresses without a scheme count as https.
+pub fn host(url: &str) -> String {
+    let parsed =
+        reqwest::Url::parse(url).or_else(|_| reqwest::Url::parse(&format!("https://{url}")));
+    match parsed.as_ref().ok().and_then(|u| u.host_str()) {
+        Some(h) => h.trim_start_matches("www.").to_string(),
+        None => short(url, 40),
+    }
+}
+
+fn short(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    }
+}
+
+#[test]
+fn targets_are_short_and_recognisable() {
+    assert_eq!(host("https://www.example.org/a/b?c=1"), "example.org");
+    assert_eq!(host("docs.rs/tokio"), "docs.rs");
+    assert_eq!(
+        target("read_file", &json!({"path": "/tmp/notes/todo.txt"})),
+        "todo.txt"
+    );
+    assert_eq!(
+        target("run_command", &json!({"command": "df -h"})),
+        "a command"
+    );
+    assert_eq!(target("remember", &json!({"fact": "likes tea"})), "");
+    assert_eq!(ToolKind::of("schedule"), ToolKind::Routine);
+}
+
 pub fn expand(p: &str) -> PathBuf {
     let home = dirs::home_dir().unwrap_or_default();
     match p {
@@ -975,7 +1057,10 @@ fn readable(html: &str, url: &str) -> (String, String) {
 
 /// Rough HTML to text: drop scripts, styles and tags, decode common entities, squeeze whitespace.
 pub fn strip_tags(html: &str) -> String {
-    let lower = html.to_lowercase();
+    // ASCII-only lowercasing keeps every byte where it is, so positions found in `lower` are
+    // valid in `html`. Full Unicode lowercasing changes lengths (the Kelvin sign shrinks,
+    // "İ" grows), which made this loop slice the wrong text or never finish.
+    let lower = html.to_ascii_lowercase();
     let mut text = String::with_capacity(html.len() / 3);
     let mut i = 0;
     while i < html.len() {
@@ -1020,6 +1105,15 @@ mod tests {
             "<html><style>a{}</style><p>Hi &amp; <b>bye</b></p><script>x()</script></html>",
         );
         assert_eq!(t, "Hi & bye");
+    }
+
+    #[test]
+    fn strips_html_with_letters_that_change_length_when_lowercased() {
+        // Kelvin sign, Turkish dotted I and capital sharp S lowercase to a different length.
+        let t = strip_tags(
+            "<P>\u{212A}elvin \u{130}stanbul STRA\u{1E9E}E</P><SCRIPT>x()</SCRIPT> <b>end</b>",
+        );
+        assert_eq!(t, "\u{212A}elvin \u{130}stanbul STRA\u{1E9E}E end");
     }
 
     #[tokio::test]

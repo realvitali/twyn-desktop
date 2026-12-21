@@ -1,0 +1,158 @@
+# Releasing a version: set it in Cargo.toml ([workspace.package]), add its notes to
+# CHANGELOG.md, then push a tag like v0.0.2-alpha. This builds the terminal app and the
+# desktop app for every platform, signs them with the release key, and leaves a draft
+# release. Publishing the draft is what makes Twyn offer the update to everyone.
+#
+# Needs two repository secrets: TAURI_SIGNING_PRIVATE_KEY (the release key file's contents)
+# and TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Builds made here replace themselves when updating (see src/update.rs).
+  TWYN_RELEASE_BUILD: "1"
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release_id: ${{ steps.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: The tag matches the version in Cargo.toml
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' Cargo.toml)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME doesn't match version $version"; exit 1; }
+          grep -q "^## $version" CHANGELOG.md || { echo "CHANGELOG.md has no notes for $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Release notes from the changelog
+        run: |
+          awk -v v="## ${{ steps.version.outputs.version }}" '$0==v{on=1;print;next} /^## /{on=0} on' CHANGELOG.md > notes.md
+      - name: Draft release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Not marked as a pre-release even for alpha versions (the version says so): only the
+          # latest full release answers the README's permanent .../releases/latest/download links.
+          pre=false
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | head -1)
+          # Create it if it isn't there yet, taking its id from GitHub's answer.
+          if [ -z "$id" ]; then
+            id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$GITHUB_REF_NAME" -f name="Twyn ${{ steps.version.outputs.version }}" \
+              -F draft=true -F prerelease=$pre -F body=@notes.md --jq .id)
+          fi
+          test -n "$id" || { echo "Couldn't create or find the draft release"; exit 1; }
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  terminal:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-aarch64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64, ext: .exe }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-aarch64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p twyn --target ${{ matrix.target }}
+      - name: Upload to the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="twyn-${{ needs.check.outputs.version }}-${{ matrix.name }}${{ matrix.ext }}"
+          cp "target/${{ matrix.target }}/release/twyn${{ matrix.ext }}" "$out"
+          gh release upload "$GITHUB_REF_NAME" "$out" --clobber
+
+  desktop:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, bundles: nsis }
+          - { os: macos-latest, bundles: "app,dmg" }
+          - { os: ubuntu-22.04, bundles: "appimage,deb" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - name: Build tools
+        working-directory: desktop
+        run: npm ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop
+          tauriScript: npx tauri
+          args: --bundles ${{ matrix.bundles }}
+          releaseId: ${{ needs.check.outputs.release_id }}
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+
+  checksums:
+    needs: [check, terminal, desktop]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Sign the checksum list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          mkdir files && cd files
+          gh release download "$GITHUB_REF_NAME" --pattern 'twyn-*' --pattern '*.exe' --pattern '*.dmg' --pattern '*.AppImage' --pattern '*.deb'
+          sha256sum * > ../SHA256SUMS
+          cd ../desktop && npm ci
+          npx tauri signer sign ../SHA256SUMS
+          cd .. && gh release upload "$GITHUB_REF_NAME" SHA256SUMS SHA256SUMS.sig --clobber
+      - name: Copies with names that never change, for the README's download links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ needs.check.outputs.version }}"
+          cd files
+          cp "Twyn_${v}_x64-setup.exe" Twyn-Windows.exe
+          cp "Twyn_${v}_aarch64.dmg" Twyn-Mac.dmg
+          cp "Twyn_${v}_amd64.AppImage" Twyn-Linux.AppImage
+          cp "Twyn_${v}_amd64.deb" Twyn-Linux.deb
+          cp "twyn-${v}-windows-x86_64.exe" Twyn-Terminal-Windows.exe
+          cp "twyn-${v}-macos-aarch64" Twyn-Terminal-Mac
+          cp "twyn-${v}-linux-x86_64" Twyn-Terminal-Linux-x86_64
+          cp "twyn-${v}-linux-aarch64" Twyn-Terminal-Linux-arm64
+          gh release upload "$GITHUB_REF_NAME" Twyn-Windows.exe Twyn-Mac.dmg Twyn-Linux.AppImage Twyn-Linux.deb \
+            Twyn-Terminal-Windows.exe Twyn-Terminal-Mac Twyn-Terminal-Linux-x86_64 Twyn-Terminal-Linux-arm64 --clobber

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Twyn</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="stars" aria-hidden="true"></canvas>
+  <div class="aura" aria-hidden="true"></div>
+
+  <!-- First run: scan, welcome, the computer in plain words, choose and name a twyn. -->
+  <section id="intro" hidden>
+    <div class="stage" id="scan">
+      <div class="scan-shape"><canvas width="260" height="260"></canvas><div class="sweep"></div></div>
+      <div class="scan-list">
+        <p class="scan-head"><span class="spin"></span><span>scanning your computer</span></p>
+        <ul></ul>
+      </div>
+    </div>
+    <div class="stage" id="welcome">
+      <p class="small">welcome to</p>
+      <h1 class="wordmark">twyn</h1>
+    </div>
+    <div class="stage" id="machine">
+      <p class="small">here's your computer</p>
+      <ul class="plain"></ul>
+      <div class="verdict">
+        <p class="tier"></p>
+        <p class="found"></p>
+        <button class="primary" id="to-choose">Choose yours</button>
+      </div>
+    </div>
+    <div class="stage" id="choose">
+      <p class="small">choose your twyn</p>
+      <div class="cards"></div>
+      <div class="pick-row"><button class="primary" id="pick"></button></div>
+      <button class="manual" id="manual">select manually (not recommended)</button>
+    </div>
+    <div class="stage" id="naming">
+      <canvas class="chosen-shape" width="300" height="300"></canvas>
+      <p class="dim" id="naming-title"></p>
+      <form id="name-form" autocomplete="off">
+        <input id="name-input" maxlength="24" placeholder="Name your twyn" aria-label="Your twyn's name">
+      </form>
+      <div class="setup">
+        <p class="setup-stage"></p>
+        <div class="bar"><i></i></div>
+        <p class="setup-error" hidden><span></span> <button class="link" id="retry">Try again</button></p>
+      </div>
+      <button class="primary" id="wake" disabled>Wake up</button>
+      <button class="manual" id="back-to-choose">choose another twyn</button>
+    </div>
+  </section>
+
+  <!-- The app: chats on the left, the open page on the right. -->
+  <section id="app" hidden>
+    <aside class="side">
+      <div class="brand">
+        <span class="mark">◈</span><b>twyn</b><span class="sep">·</span><span class="twyn-name-side"></span>
+        <button class="icon collapse" id="collapse" title="Hide the sidebar (Ctrl+B)" aria-label="Hide the sidebar">«</button>
+      </div>
+      <button class="new-chat" id="new-chat" title="New chat (Ctrl+N)">+&nbsp;&nbsp;New chat</button>
+      <div class="side-links">
+        <button class="nav" data-page="me">Me</button>
+        <button class="nav" data-page="settings">Settings</button>
+        <button class="nav" aria-controls="debug" aria-expanded="false" title="Debug (Ctrl+D)">Debug</button>
+      </div>
+      <p class="recent">Recent</p>
+      <nav class="chat-list" aria-label="Chats"></nav>
+      <p class="status"><span class="dot"></span><span class="status-text"></span></p>
+    </aside>
+    <main>
+      <button class="icon expand" id="expand" title="Show the sidebar (Ctrl+B)" aria-label="Show the sidebar">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg>
+      </button>
+      <div class="page" id="page-chat">
+        <header class="chat-head">
+          <h2 class="twyn-name"></h2><span class="model-label"></span>
+          <button class="icon" aria-controls="debug" aria-expanded="false" aria-label="Debug" title="Debug (Ctrl+D)">
+            <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M14.5 4.5v15"/></svg>
+          </button>
+        </header>
+        <div class="messages" aria-live="polite"></div>
+        <div class="chat-dock">
+          <canvas class="twyn-glass" aria-hidden="true"></canvas>
+          <form class="composer glass" id="composer">
+            <textarea id="message" rows="1" placeholder="Message your twyn" aria-label="Message"></textarea>
+            <button type="submit" class="send" id="send-btn" aria-label="Send">↑</button>
+          </form>
+        </div>
+      </div>
+      <div class="page" id="page-me" hidden>
+        <header><h2>Me</h2><p class="dim">What your twyns know about you. They add to it when you share something, and it never leaves this computer except to a model app you connect. Edit anything.</p></header>
+        <textarea id="me-text" spellcheck="true"></textarea>
+        <p class="dim saved-note"></p>
+      </div>
+      <div class="page" id="page-settings" hidden></div>
+      <div class="page" id="page-models" hidden>
+        <header><h2>Models</h2><p class="dim">Smallest first. Twyn marks the ones that fit this computer.</p></header>
+        <div class="model-list"></div>
+      </div>
+    </main>
+    <aside id="debug" aria-label="Debug" inert>
+      <header>
+        <span class="dbg-title">Debug</span><span id="signal">idle</span>
+        <button class="icon" id="close-debug" aria-label="Close Debug" title="Close (Esc)">×</button>
+      </header>
+      <div class="instruments" tabindex="0">
+        <div id="readings"></div>
+        <details><summary>system</summary><div id="system-info"></div></details>
+        <details><summary>activity log</summary><div class="log"></div></details>
+      </div>
+    </aside>
+  </section>
+
+  <!-- A question from the twyn: allow an action, or save a routine. -->
+  <div class="modal" id="ask" hidden>
+    <form class="card glass" id="ask-form">
+      <p class="small">your twyn asks first</p>
+      <pre class="ask-label"></pre>
+      <input type="password" id="ask-password" placeholder="Your computer password" hidden autocomplete="off">
+      <div class="row">
+        <button type="button" id="ask-no">Don't allow</button>
+        <button type="submit" class="primary" id="ask-yes">Allow</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="toast glass" id="toast" hidden></div>
+
+  <div class="modal" id="elsewhere" hidden>
+    <div class="card glass">
+      <h2>Twyn is already open</h2>
+      <p class="dim">Twyn runs one model at a time, and another Twyn window (maybe the terminal app) has it. Close that one, then open this again.</p>
+    </div>
+  </div>
+
+  <script defer src="shapes.js"></script>
+  <script defer src="glass.js"></script>
+  <script type="module" src="character.js"></script>
+  <script defer src="sound.js"></script>
+  <script defer src="text.js"></script>
+  <script defer src="activity.js"></script>
+  <script defer src="app.js"></script>
+</body>
+</html>

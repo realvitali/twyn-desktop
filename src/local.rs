@@ -213,7 +213,7 @@ pub async fn greet(
     tx: &UnboundedSender<Update>,
 ) -> Result<()> {
     let messages = context_with(history, &crate::persona::opener(), memory);
-    once(http, at, &messages, tx).await?;
+    once(http, at, &messages, Show::Now, tx).await?;
     Ok(())
 }
 /// What a conversation carries beyond the messages that fit word for word: how big the
@@ -502,6 +502,44 @@ pub fn is_trail(line: &str) -> bool {
         .any(|m| line.trim_start().starts_with(m))
 }
 
+/// A reply as it streams in: the twyn's words, with the steps that really ran kept in order.
+pub mod reply {
+    use super::is_trail;
+
+    /// More words of the answer.
+    pub fn text(reply: &mut String, t: &str) {
+        reply.push_str(t);
+    }
+
+    /// Take back the answer being written, but keep the steps that really ran.
+    pub fn clear(reply: &mut String) {
+        let lines: Vec<&str> = reply.lines().collect();
+        let keep = lines.iter().rposition(|l| is_trail(l)).map_or(0, |i| i + 1);
+        *reply = lines[..keep].iter().map(|l| format!("{l}\n")).collect();
+    }
+
+    /// A step on its own line, like "› Run: df -h".
+    pub fn step(reply: &mut String, line: &str) {
+        if !reply.is_empty() && !reply.ends_with('\n') {
+            reply.push('\n')
+        }
+        reply.push_str(line);
+        reply.push('\n')
+    }
+
+    #[test]
+    fn clearing_keeps_the_steps() {
+        let mut r = String::new();
+        step(&mut r, "› Run: df -h");
+        text(&mut r, "You have 47 GB");
+        clear(&mut r);
+        assert_eq!(r, "› Run: df -h\n");
+        text(&mut r, "47 GB free.");
+        step(&mut r, "✓ done");
+        assert_eq!(r, "› Run: df -h\n47 GB free.\n✓ done\n");
+    }
+}
+
 fn without_trail(reply: &str) -> String {
     reply
         .lines()
@@ -521,6 +559,14 @@ pub enum Update {
     Log(String),
     /// Live progress from a running tool, for its animation.
     Activity(tools::Activity),
+    /// A tool call starting, finishing or failing, so windows can show what the twyn is
+    /// doing without reading the step text. `id` pairs a start with its end.
+    Tool {
+        id: u64,
+        kind: tools::ToolKind,
+        target: String,
+        phase: Phase,
+    },
     Step(String),
     /// Ask the user before a risky action. Reply None = denied, Some(password or "") = allowed.
     Ask {
@@ -529,6 +575,15 @@ pub enum Update {
         reply: oneshot::Sender<Option<String>>,
     },
     Done(Result<()>),
+}
+
+/// Where a tool call is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Start,
+    Done,
+    Failed,
 }
 
 /// Small models often describe a tool call instead of making it. Catch that and nudge once.
@@ -649,12 +704,57 @@ fn claims_action(text: &str) -> bool {
     .any(|p| t.contains(p))
 }
 
+/// When a reply being written appears on screen.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Show {
+    /// As it's written.
+    Now,
+    /// Once it's clearly an answer: its opening isn't the model promising to do something
+    /// ("let me check…") or describing an action it hasn't taken. Replies the agent would
+    /// take back never appear at all.
+    WhenSure,
+    /// Not while it's written: the agent checks it first and shows it whole.
+    Never,
+}
+
+/// Characters of a reply to see before it's clearly an answer.
+const SURE_AFTER: usize = 160;
+
+/// Whether a reply (or its opening) might be taken back: the model stalling, claiming an
+/// action, or typing the steps it should have taken.
+fn doubtful(text: &str) -> bool {
+    stalled(text) || claims_action(text) || text.lines().any(is_trail)
+}
+
+/// Send whatever of `text` may be seen now. `shown` is how much was already sent.
+fn reveal(
+    text: &str,
+    shown: &mut usize,
+    show: Show,
+    done: bool,
+    tx: &UnboundedSender<Update>,
+) -> Result<()> {
+    let open = match show {
+        Show::Now => true,
+        Show::WhenSure => *shown > 0 || ((done || text.len() >= SURE_AFTER) && !doubtful(text)),
+        Show::Never => false,
+    };
+    if open && text.len() > *shown {
+        tx.send(Update::Text(text[*shown..].to_string()))?;
+        *shown = text.len();
+    }
+    Ok(())
+}
+
+/// One request to the model. Returns its text, its tool calls, and whether the whole text
+/// is already on screen.
 async fn once(
     http: &Client,
     at: &Endpoint,
     messages: &[Value],
+    show: Show,
     tx: &UnboundedSender<Update>,
-) -> Result<(String, Vec<Value>)> {
+) -> Result<(String, Vec<Value>, bool)> {
     let body = at.request(json!({"messages":messages,"tools":tools::specs(),"stream":true,
         "temperature":0.3,"top_p":0.9,"repeat_penalty":1.1,"max_tokens":reply_limit(at.context),"cache_prompt":true,
         "stream_options":{"include_usage":true}}));
@@ -680,6 +780,7 @@ async fn once(
         Vec::<(String, String, String)>::new(),
         vec![],
     );
+    let mut shown = 0;
     while let Some(chunk) = reply
         .chunk()
         .await
@@ -694,7 +795,12 @@ async fn once(
                 continue;
             };
             if data == "[DONE]" {
-                return Ok((text, finish_calls(parts)));
+                let thinking = text.trim_start().starts_with("<think>");
+                if !thinking {
+                    reveal(&text, &mut shown, show, true, tx)?;
+                }
+                let all = shown == text.len();
+                return Ok((text, finish_calls(parts), all));
             }
             let v: Value = serde_json::from_str(data)?;
             if let Some(e) = v.get("error") {
@@ -740,12 +846,13 @@ async fn once(
                 // "</think>" is that reasoning: take it back and show only the answer.
                 if let Some(i) = text.rfind("</think>") {
                     text = text[i + "</think>".len()..].trim_start().to_string();
-                    tx.send(Update::Clear)?;
-                    if !text.is_empty() {
-                        tx.send(Update::Text(text.clone()))?;
+                    if shown > 0 {
+                        tx.send(Update::Clear)?;
+                        shown = 0;
                     }
-                } else if !safe.is_empty() && !text.trim_start().starts_with("<think>") {
-                    tx.send(Update::Text(safe))?;
+                }
+                if !text.trim_start().starts_with("<think>") {
+                    reveal(&text, &mut shown, show, false, tx)?;
                 }
             }
         }
@@ -951,6 +1058,18 @@ pub async fn agent(
     let mut sources = String::new();
     let mut checked = false;
     let mut stuck = 0;
+    // A question that must be looked up is looked up first, rather than answered from
+    // memory and taken back. (The request is ours to shape; the saved chat keeps the words.)
+    let must_look = wants_lookup(&asked) && !discussed(&messages, &asked);
+    if must_look && let Some(last) = messages.last_mut() {
+        let how = match asked.split_whitespace().find(|w| w.starts_with("http")) {
+            Some(url) => format!("call fetch_url on {url}"),
+            None => "call web_search".to_string(),
+        };
+        last["content"] = json!(format!(
+            "{asked}\n\n(Before answering, {how}, then answer only from what it returns.)"
+        ));
+    }
     for step in 0..MAX_ROUNDS {
         // Long tasks pile up tool results: shorten the oldest so the model never overflows.
         let trimmed = fit_context(&mut messages, at.context);
@@ -965,7 +1084,14 @@ pub async fn agent(
             step + 1,
             messages.len()
         )))?;
-        let (text, mut calls) = once(&http, &at, &messages, tx).await?;
+        // An answer drawn from web results is checked against them before it's seen.
+        // So is a first answer to a question that had to be looked up: it should be a search.
+        let show = if (!sources.is_empty() && !checked) || (step == 0 && must_look) {
+            Show::Never
+        } else {
+            Show::WhenSure
+        };
+        let (text, mut calls, on_screen) = once(&http, &at, &messages, show, tx).await?;
         if !text.trim().is_empty() {
             tx.send(Update::Log(format!("← text: {}", short(&text, 160))))?;
         }
@@ -1057,6 +1183,9 @@ pub async fn agent(
                     "! No action was taken. The model only described it.".into(),
                 ))?;
                 tx.send(Update::Text(without_trail(&text)))?;
+            } else if !on_screen {
+                // Held back while it was checked: it passed, so it's shown now.
+                tx.send(Update::Text(text))?;
             }
             return Ok(());
         }
@@ -1104,7 +1233,7 @@ pub async fn agent(
         "Stop using tools now. In a few short sentences tell me what you did, what's left, \
          and what I should say to continue."}));
     fit_context(&mut messages, at.context);
-    let (text, _) = once(&http, &at, &messages, tx).await?;
+    let (text, _, _) = once(&http, &at, &messages, Show::Now, tx).await?;
     if text.trim().is_empty() {
         tx.send(Update::Text(
             "I stopped here. Tell me to keep going and I'll pick up where I left off.".into(),
@@ -1255,6 +1384,9 @@ fn short(s: &str, max: usize) -> String {
     }
 }
 
+/// Ids for tool events, unique for the life of the process.
+static NEXT_TOOL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// Validate, approve, de-duplicate and run one tool call. Returns what the model sees.
 async fn run_call(
     http: &Client,
@@ -1277,6 +1409,17 @@ async fn run_call(
             false,
         ));
     }
+    // Events pair up by id: a start, then a done or failed, once the tool really runs.
+    let id = NEXT_TOOL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (kind, target) = (tools::ToolKind::of(name), tools::target(name, args));
+    let tool = |phase| {
+        tx.send(Update::Tool {
+            id,
+            kind,
+            target: target.clone(),
+            phase,
+        })
+    };
     if name == "schedule" {
         let proposal = match crate::routines::Proposal::from_request(asked, args) {
             Ok(p) => p,
@@ -1285,6 +1428,8 @@ async fn run_call(
         let (send, recv) = oneshot::channel();
         tx.send(Update::Routine(proposal, send))?;
         return if recv.await.unwrap_or(false) {
+            tool(Phase::Start)?;
+            tool(Phase::Done)?;
             tx.send(Update::Step("✓ Routine saved · F3 to manage".into()))?;
             Ok((
                 "Routine approved and saved in Twyn. F3 to manage.".into(),
@@ -1324,9 +1469,11 @@ async fn run_call(
     let report = move |a: tools::Activity| {
         let _ = live.send(Update::Activity(a));
     };
+    tool(Phase::Start)?;
     let out = tools::call(http, name, args, password.as_deref(), &report).await;
     let first_line: String = tools::summary(name, &out).chars().take(110).collect();
     let ok = !out.starts_with("Error:") && !out.contains("[exit code ");
+    tool(if ok { Phase::Done } else { Phase::Failed })?;
     if ok && name == "read_file" && tools::expand(tools::arg(args, "path")).is_file() {
         *read_files = true;
     }
@@ -1505,7 +1652,9 @@ async fn live_routines() {
         ),
     ] {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let (text, mut calls) = once(&http, &ep, &context(&[], q), &tx).await.unwrap();
+        let (text, mut calls, _) = once(&http, &ep, &context(&[], q), Show::Now, &tx)
+            .await
+            .unwrap();
         if calls.is_empty() {
             calls = calls_in_text(&text)
         }
@@ -1620,4 +1769,81 @@ async fn live_regressions() {
         println!("== {ask}\n{out}\n");
         assert!(out.contains(want), "{ask}: {out}");
     }
+}
+
+#[test]
+fn unsure_openings_stay_hidden() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let seen = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Update>| {
+        let mut out = String::new();
+        while let Ok(Update::Text(t)) = rx.try_recv() {
+            out += &t;
+        }
+        out
+    };
+    // A promise to act is never shown, even when the reply ends.
+    let mut shown = 0;
+    let stall = "Let me check your disk space for you.";
+    reveal(stall, &mut shown, Show::WhenSure, true, &tx).unwrap();
+    assert_eq!(seen(&mut rx), "");
+    // A real answer waits until it's clearly one, then streams as usual.
+    let answer = "You have 83 GB free out of 912 GB. ".repeat(5);
+    let mut shown = 0;
+    reveal(&answer[..40], &mut shown, Show::WhenSure, false, &tx).unwrap();
+    assert_eq!(seen(&mut rx), "");
+    reveal(&answer, &mut shown, Show::WhenSure, false, &tx).unwrap();
+    assert_eq!(seen(&mut rx), answer);
+    // A short answer is shown when it ends.
+    let mut shown = 0;
+    reveal("391", &mut shown, Show::WhenSure, true, &tx).unwrap();
+    assert_eq!(seen(&mut rx), "391");
+    // Held answers wait for the agent.
+    let mut shown = 0;
+    reveal(&answer, &mut shown, Show::Never, true, &tx).unwrap();
+    assert_eq!(seen(&mut rx), "");
+}
+
+#[tokio::test]
+async fn tool_events_bracket_a_call() {
+    let file = std::env::temp_dir().join(format!("twyn-tool-events-{}.txt", std::process::id()));
+    std::fs::write(&file, "hello").unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let args = json!({"path": file.to_string_lossy()});
+    let (_, ok) = run_call(
+        &client().unwrap(),
+        "read_file",
+        &args,
+        &tx,
+        &mut Default::default(),
+        &mut false,
+        "",
+    )
+    .await
+    .unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert!(ok);
+    let mut seen = vec![];
+    while let Ok(u) = rx.try_recv() {
+        match u {
+            Update::Tool {
+                id,
+                kind,
+                target,
+                phase,
+            } => seen.push(format!("tool {id} {kind:?} {target} {phase:?}")),
+            Update::Step(s) => seen.push(format!("step {}", &s[..s.find(' ').unwrap_or(0)])),
+            _ => {}
+        }
+    }
+    let name = file.file_name().unwrap().to_string_lossy();
+    let id = seen[1].split(' ').nth(1).unwrap().to_string();
+    assert_eq!(
+        seen,
+        [
+            "step ›".to_string(),
+            format!("tool {id} Read {name} Start"),
+            format!("tool {id} Read {name} Done"),
+            "step ✓".to_string(),
+        ]
+    );
 }

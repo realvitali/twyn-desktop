@@ -6,3 +6,6 @@
 *.part
 *.sqlite3*
 *.log
+/desktop/node_modules/
+/desktop/gen/
+/target-*/

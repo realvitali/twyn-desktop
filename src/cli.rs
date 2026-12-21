@@ -44,31 +44,23 @@ pub async fn ask(args: &[String]) -> Result<()> {
             }
         }
     });
-    // The model chosen in the app, unless one is named here.
-    let chosen = model.or_else(|| {
-        rusqlite::Connection::open(engine::data_dir().join("chats.sqlite3"))
-            .ok()?
-            .query_row("SELECT v FROM kv WHERE k='model'", [], |r| r.get(0))
-            .ok()
-    });
-    crate::servers::detect(&http).await;
-    let server = match chosen.as_deref().and_then(crate::servers::get) {
-        // A model another app already serves.
-        Some(f) => {
-            crate::persona::set_active(&f.id);
-            engine::Server::external(&f.url, &f.api_model, &f.id, f.app, f.context)
-        }
-        None => {
-            let installed = models::installed();
-            let m = chosen
-                .and_then(|id| installed.iter().find(|m| m.name == id))
-                .or(installed.first())
-                .context("No model installed yet. Open Twyn once to set one up.")?;
-            crate::persona::set_active(&m.name);
-            models::ensure_draft(&http, &m.name, &tx).await;
-            engine::Server::start(&http, &m.path, &m.name, models::draft(&m.name), &hw, &tx).await?
-        }
-    };
+    // The model chosen in the app, unless one is named here; else the first one installed.
+    let db = crate::store::open().ok();
+    if let Some(db) = &db {
+        crate::servers::remember(crate::store::known_servers(db));
+    }
+    let id = model
+        .or_else(|| db.as_ref().and_then(|db| crate::store::get(db, "model")))
+        .or_else(|| models::installed().first().map(|m| m.name.clone()))
+        .context("No model set up yet. Open Twyn once to choose one.")?;
+    let hints = db.as_ref().map_or(
+        engine::Hints {
+            prompt_tps: 40.0,
+            wake_secs: 60.0,
+        },
+        |db| crate::store::hints(db, &id),
+    );
+    let server = engine::prepare(&http, &hw, &id, hints, &tx).await?.server;
     let at = server.endpoint();
     eprintln!(
         "… ready: {} on {} · {}{}",

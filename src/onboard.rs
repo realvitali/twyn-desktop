@@ -1,10 +1,7 @@
 //! First run: scan the machine, a dramatic welcome, the machine in plain words, then choose
 //! and name your twyn while it downloads. Drawn in twyn.chat's look whatever the app theme:
 //! black, cool silver, soft white bloom, and each twyn's own color.
-use crate::{
-    hardware::Hardware,
-    models::{self, CatalogModel},
-};
+use crate::{hardware::Hardware, intro, models::CatalogModel};
 use ratatui::{
     prelude::*,
     symbols::Marker,
@@ -75,26 +72,7 @@ const MACHINE_STEP: f32 = 1.1;
 
 impl Onboard {
     pub fn new(hw: &Hardware) -> Self {
-        let mut choices = models::choices(hw);
-        let mut recommended = models::recommend(hw).id;
-        // A model the user already runs comes first: ready now, nothing to download.
-        if let Some(f) = crate::servers::best() {
-            // Don't also offer a download of the very model they already run.
-            let family = |id: &str| id.to_lowercase().replace(['-', '_', '.', ':'], "");
-            choices.retain(|m| {
-                let stem = family(&m.id).replace("q8", "");
-                !family(&f.api_model).contains(&stem)
-            });
-            if choices.len() >= 3 {
-                let drop = choices
-                    .iter()
-                    .position(|m| m.id != recommended)
-                    .unwrap_or(0);
-                choices.remove(drop);
-            }
-            recommended = f.id.clone();
-            choices.insert(0, crate::servers::as_choice(&f));
-        }
+        let (choices, recommended) = intro::choices(hw);
         let pick = choices
             .iter()
             .position(|m| m.id == recommended)
@@ -140,7 +118,7 @@ impl Onboard {
     pub fn tick(&mut self, hw: &Hardware) {
         let t = self.t();
         match self.stage {
-            Stage::Scan if t > scan_items(hw).len() as f32 * SCAN_STEP + SCAN_HOLD => {
+            Stage::Scan if t > intro::scan(hw).len() as f32 * SCAN_STEP + SCAN_HOLD => {
                 self.go(Stage::Welcome)
             }
             Stage::Welcome if t > WELCOME_LEN => self.go(Stage::Machine),
@@ -223,7 +201,7 @@ impl Onboard {
 
     fn scan(&self, f: &mut Frame, area: Rect, hw: &Hardware) {
         let t = self.t();
-        let items = scan_items(hw);
+        let items = intro::scan(hw);
         let width = area.width.min(78);
         let height = (items.len() as u16 + 6).max(12).min(area.height);
         let r = centered(area, width, height);
@@ -271,7 +249,7 @@ impl Onboard {
             ]),
             Line::default(),
         ];
-        for (i, (label, value, flex)) in items.iter().enumerate() {
+        for (i, intro::ScanItem { label, value, flex }) in items.iter().enumerate() {
             let at = 0.4 + i as f32 * SCAN_STEP;
             if t < at {
                 break;
@@ -344,21 +322,8 @@ impl Onboard {
             let n = self.choices.len();
             let a = ((t - end) / 0.6).min(1.0);
             let pulse = 0.75 + 0.25 * ((t - end) * 3.0).sin();
-            let tier = models::recommend(hw).tier;
-            if !tier.is_empty() {
-                lines.push(
-                    Line::from(vec![
-                        if tier.starts_with(['a', 'e', 'i', 'o', 'u']) {
-                            "This is an "
-                        } else {
-                            "This is a "
-                        }
-                        .fg(mix(BG, SILVER, a)),
-                        format!("{}-tier", tier).fg(mix(BG, WHITE, a)).bold(),
-                        " computer.".fg(mix(BG, SILVER, a)),
-                    ])
-                    .centered(),
-                );
+            if let Some(tier) = intro::tier_line(hw) {
+                lines.push(Line::from(tier.fg(mix(BG, SILVER, a))).centered());
             }
             lines.push(
                 Line::from(
@@ -477,68 +442,25 @@ impl Onboard {
             width,
             ..area
         };
-        if let Some(found) = crate::servers::get(&m.id) {
-            let lines = vec![
-                Line::from(m.blurb.clone().fg(SILVER)),
-                Line::default(),
-                Line::from(vec![
-                    "Speed      ".fg(WHITE),
-                    format!("as fast as {} runs it here", found.app).fg(DIM),
-                ]),
-                Line::from(vec![
-                    "Download   ".fg(WHITE),
-                    if found.local {
-                        "none, it's already on this computer"
-                    } else {
-                        "none, it runs on another computer"
-                    }
-                    .fg(DIM),
-                ]),
-                Line::from(vec![
-                    "Handiness  ".fg(WHITE),
-                    "Twyn checks it as you use it".fg(DIM),
-                ]),
-                Line::default(),
-                Line::from(m.sources.clone().fg(FAINT.lighten()).italic()),
-            ];
+        let served = intro::served_facts(m);
+        if !served.is_empty() {
+            let mut lines = vec![Line::from(m.blurb.clone().fg(SILVER)), Line::default()];
+            for (label, what) in served {
+                lines.push(Line::from(vec![
+                    format!("{label:<11}").fg(WHITE),
+                    what.fg(DIM),
+                ]));
+            }
+            lines.push(Line::default());
+            lines.push(Line::from(m.sources.clone().fg(FAINT.lighten()).italic()));
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), r);
             return;
         }
-        let need = models::needed_gb(m.bytes);
-        let speed = models::estimate(hw, m).unwrap_or(0.0);
-        let memory = hw.ram_gb + hw.gpu_memory_gb() * f64::from(!hw.unified());
-        let skills: [(&str, f64, String); 4] = [
-            (
-                "Mind",
-                ((m.effective() + 1.0).ln() / 41f64.ln()).min(1.0),
-                "how much it knows and how well it reasons".into(),
-            ),
-            (
-                "Handiness",
-                m.tool_score.unwrap_or(0.0),
-                match m.tool_score {
-                    Some(t) => format!("passed {:.0}% of Twyn's hands-on tests", t * 100.0),
-                    None => "not tested by Twyn yet".into(),
-                },
-            ),
-            (
-                "Speed",
-                (speed / 60.0).min(1.0),
-                format!("about {:.0} words a second here", speed * 0.75),
-            ),
-            (
-                "Weight",
-                (need / memory.max(1.0)).min(1.0),
-                format!(
-                    "{need:.1} GB of your {memory:.0} GB · {:.1} GB download",
-                    m.bytes as f64 / crate::hardware::GB
-                ),
-            ),
-        ];
+        let skills = intro::skills(hw, m);
         let mut lines = vec![Line::from(m.blurb.clone().fg(SILVER)), Line::default()];
         let bar_w = 20usize;
-        for (name, v, what) in skills {
-            let fill = (v * bar_w as f64).round() as usize;
+        for intro::Skill { name, value, what } in skills {
+            let fill = (value * bar_w as f64).round() as usize;
             lines.push(Line::from(vec![
                 format!("{name:<11}").fg(WHITE),
                 "━".repeat(fill).fg(color),
@@ -639,64 +561,6 @@ impl Onboard {
         }
         f.render_widget(Paragraph::new(lines), progress);
     }
-}
-
-/// What the scan reveals, in order: (label, value, worth a "dayum").
-fn scan_items(hw: &Hardware) -> Vec<(&'static str, String, bool)> {
-    let mut items = vec![];
-    if !hw.cpu.is_empty() {
-        items.push(("processor", hw.cpu.clone(), false));
-    }
-    items.push((
-        "cores",
-        if hw.cores > hw.physical_cores && hw.physical_cores > 0 {
-            format!("{} ({} threads)", hw.physical_cores, hw.cores)
-        } else {
-            hw.cores.to_string()
-        },
-        false,
-    ));
-    items.push(("memory", format!("{:.0} GB", hw.ram_gb), false));
-    items.push(match &hw.gpu {
-        Some(g) => (
-            "graphics",
-            format!(
-                "{}{}",
-                g.name
-                    .clone()
-                    .unwrap_or_else(|| format!("{} GPU", g.vendor)),
-                g.vram_gb
-                    .map(|v| format!(" · {v:.0} GB"))
-                    .unwrap_or_default()
-            ),
-            hw.flex(),
-        ),
-        None => ("graphics", "none for AI".into(), false),
-    });
-    items.push((
-        "fast math",
-        if hw.avx2 {
-            "yes (AVX2)"
-        } else {
-            "no, older chip"
-        }
-        .into(),
-        false,
-    ));
-    items.push((
-        "room for AI",
-        format!("{:.1} GB", hw.model_budget_gb()),
-        false,
-    ));
-    // How Twyn will run on this machine (shown as the engine, not as promises).
-    let engine = crate::engine::describe(
-        crate::engine::variants(hw)
-            .first()
-            .map_or("cpu", String::as_str),
-    )
-    .to_string();
-    items.push(("engine", engine, false));
-    items
 }
 
 // ── The logo: "twyn" in a geometric half-block font with a soft bloom ────────

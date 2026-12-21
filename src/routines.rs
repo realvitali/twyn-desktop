@@ -336,24 +336,23 @@ async fn summarize(at: Endpoint, stats: String) -> Result<String> {
         .take(400)
         .collect())
 }
+/// Runs due routines in the background, at most once a second.
 #[derive(Default)]
-pub struct Panel {
-    pub open: bool,
-    pub pending: Option<(Proposal, tokio::sync::oneshot::Sender<bool>)>,
-    selected: usize,
-    ids: Vec<i64>,
-    pub lines: String,
+pub struct Ticker {
+    /// The latest thing a routine wants the user to see.
     pub alert: String,
     last: i64,
     summary: Option<tokio::task::JoinHandle<(Vec<i64>, String)>>,
 }
-impl Panel {
-    pub async fn tick(&mut self, db: &mut Connection, endpoint: Option<Endpoint>) -> Result<()> {
+impl Ticker {
+    /// Run whatever is due. Returns true when something happened that the user should see.
+    pub async fn tick(&mut self, db: &mut Connection, endpoint: Option<Endpoint>) -> Result<bool> {
         let at = now();
         if self.last == at {
-            return Ok(());
+            return Ok(false);
         }
         self.last = at;
+        let mut changed = false;
         if self.summary.as_ref().is_some_and(|s| s.is_finished())
             && let Ok((ids, text)) = self.summary.take().unwrap().await
         {
@@ -363,6 +362,7 @@ impl Panel {
                     params![format!(" · {text}"), id],
                 )?;
             }
+            changed = true;
         }
         if db
             .prepare_cached("SELECT 1 FROM routine WHERE paused=0 AND due<=?")?
@@ -373,6 +373,7 @@ impl Panel {
             let mut ids = vec![];
             for job in jobs {
                 self.alert = job.text;
+                changed = true;
                 if job.ai {
                     ids.push(job.id)
                 }
@@ -391,101 +392,67 @@ impl Panel {
                 }));
             }
         }
-        if self.open {
-            self.refresh(db)?
-        }
-        Ok(())
+        Ok(changed)
     }
-    pub fn refresh(&mut self, db: &Connection) -> Result<()> {
-        let rows = db
-            .prepare("SELECT id,paused,spec,action,label,due FROM routine ORDER BY id DESC")?
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, bool>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        self.ids = rows.iter().map(|r| r.0).collect();
-        self.selected = self.selected.min(rows.len().saturating_sub(1));
-        self.lines = String::new();
-        if rows.is_empty() {
-            self.lines
-                .push_str("Ask Twyn: Check disk space every morning at 9.\n")
-        }
-        for (i, (_, paused, s, a, l, d)) in rows
-            .iter()
-            .enumerate()
-            .skip(self.selected.saturating_sub(2))
-            .take(5)
-        {
-            self.lines += &format!(
-                "{} {} · {a} · {s} · {l}\n",
-                if i == self.selected { "›" } else { " " },
-                if *paused { "paused".into() } else { stamp(*d) }
-            )
-        }
-        self.lines += "\nRecent activity\n";
-        for item in db
-            .prepare("SELECT at,result FROM routine_log ORDER BY id DESC LIMIT 10")?
-            .query_map([], |r| {
-                Ok(format!(
-                    "{}  {}\n",
-                    stamp(r.get(0)?),
-                    r.get::<_, String>(1)?
-                ))
-            })?
-        {
-            self.lines += &item?
-        }
-        Ok(())
+}
+
+/// A saved routine, for listing.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Routine {
+    pub id: i64,
+    pub paused: bool,
+    pub spec: String,
+    pub action: String,
+    pub label: String,
+    /// When it next runs, as local time.
+    pub next: String,
+}
+
+/// Every saved routine, newest first.
+pub fn list(db: &Connection) -> Result<Vec<Routine>> {
+    Ok(db
+        .prepare("SELECT id,paused,spec,action,label,due FROM routine ORDER BY id DESC")?
+        .query_map([], |r| {
+            Ok(Routine {
+                id: r.get(0)?,
+                paused: r.get(1)?,
+                spec: r.get(2)?,
+                action: r.get(3)?,
+                label: r.get(4)?,
+                next: stamp(r.get(5)?),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// What routines did recently, newest first: (when, what happened).
+pub fn activity(db: &Connection, limit: u32) -> Result<Vec<(String, String)>> {
+    Ok(db
+        .prepare("SELECT at,result FROM routine_log ORDER BY id DESC LIMIT ?")?
+        .query_map([limit], |r| Ok((stamp(r.get(0)?), r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Pause a routine, or resume it from now.
+pub fn toggle(db: &Connection, id: i64) -> Result<()> {
+    let spec: String = db.query_row("SELECT spec FROM routine WHERE id=?", [id], |r| r.get(0))?;
+    db.execute(
+        "UPDATE routine SET paused=NOT paused,due=?,latched=0 WHERE id=?",
+        params![next(&trigger(&spec)?, now())?, id],
+    )?;
+    Ok(())
+}
+
+pub fn delete(db: &Connection, id: i64) -> Result<()> {
+    db.execute("DELETE FROM routine WHERE id=?", [id])?;
+    Ok(())
+}
+
+/// Answer a routine the twyn proposed: save it if approved. Returns whether it was saved.
+pub fn decide(db: &Connection, p: &Proposal, approve: bool) -> Result<bool> {
+    if !approve {
+        return Ok(false);
     }
-    pub fn key(&mut self, db: &Connection, k: crate::K) -> Result<()> {
-        use crate::K;
-        if self.pending.is_some() {
-            if matches!(k, K::Esc | K::Char('y')) {
-                let (p, reply) = self.pending.take().unwrap();
-                let ok = k != K::Esc
-                    && match p.save(db, now()) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            self.alert = e.to_string();
-                            false
-                        }
-                    };
-                let _ = reply.send(ok);
-            }
-            return Ok(());
-        }
-        match k {
-            K::Esc | K::F(3) => self.open = false,
-            K::Up => self.selected = self.selected.saturating_sub(1),
-            K::Down => self.selected += 1,
-            _ => {
-                if let Some(&id) = self.ids.get(self.selected) {
-                    match k {
-                        K::Char(' ') => {
-                            let spec: String =
-                                db.query_row("SELECT spec FROM routine WHERE id=?", [id], |r| {
-                                    r.get(0)
-                                })?;
-                            db.execute(
-                                "UPDATE routine SET paused=NOT paused,due=?,latched=0 WHERE id=?",
-                                params![next(&trigger(&spec)?, now())?, id],
-                            )?;
-                        }
-                        K::Delete => {
-                            db.execute("DELETE FROM routine WHERE id=?", [id])?;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        self.refresh(db)
-    }
+    p.save(db, now())?;
+    Ok(true)
 }

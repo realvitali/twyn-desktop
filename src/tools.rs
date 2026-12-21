@@ -1057,7 +1057,10 @@ fn readable(html: &str, url: &str) -> (String, String) {
 
 /// Rough HTML to text: drop scripts, styles and tags, decode common entities, squeeze whitespace.
 pub fn strip_tags(html: &str) -> String {
-    let lower = html.to_lowercase();
+    // ASCII-only lowercasing keeps every byte where it is, so positions found in `lower` are
+    // valid in `html`. Full Unicode lowercasing changes lengths (the Kelvin sign shrinks,
+    // "İ" grows), which made this loop slice the wrong text or never finish.
+    let lower = html.to_ascii_lowercase();
     let mut text = String::with_capacity(html.len() / 3);
     let mut i = 0;
     while i < html.len() {
@@ -1102,6 +1105,15 @@ mod tests {
             "<html><style>a{}</style><p>Hi &amp; <b>bye</b></p><script>x()</script></html>",
         );
         assert_eq!(t, "Hi & bye");
+    }
+
+    #[test]
+    fn strips_html_with_letters_that_change_length_when_lowercased() {
+        // Kelvin sign, Turkish dotted I and capital sharp S lowercase to a different length.
+        let t = strip_tags(
+            "<P>\u{212A}elvin \u{130}stanbul STRA\u{1E9E}E</P><SCRIPT>x()</SCRIPT> <b>end</b>",
+        );
+        assert_eq!(t, "\u{212A}elvin \u{130}stanbul STRA\u{1E9E}E end");
     }
 
     #[tokio::test]

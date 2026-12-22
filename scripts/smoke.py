@@ -5,12 +5,59 @@ import os
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
 import time
+
+
+def progress(message):
+    print(f"[{os.environ.get('TWYN_SMOKE_LABEL', 'smoke')}] {message}", flush=True)
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+            raise
+
+
+@contextmanager
+def isolated_display(home):
+    # One private container per distro. Avoid xvfb-run's signal handshake with PID 1.
+    display = ":99"
+    auth = Path(home, "Xauthority")
+    auth.touch(mode=0o600)
+    env = dict(os.environ, HOME=home, DISPLAY=display, XAUTHORITY=str(auth))
+    progress("starting private Xvfb")
+    subprocess.run(["xauth", "source", "-"], input=f"add {display} . {secrets.token_hex(16)}\n",
+                   text=True, env=env, check=True, timeout=5)
+    server = subprocess.Popen(["Xvfb", display, "-screen", "0", "1280x1024x24",
+                               "-noreset", "-nolisten", "tcp", "-auth", str(auth)], env=env)
+    try:
+        deadline = time.monotonic() + 15
+        while True:
+            if server.poll() is not None:
+                raise RuntimeError(f"Xvfb exited during startup: {server.returncode}")
+            probe = subprocess.run(["xdpyinfo"], env=env, timeout=2,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if probe.returncode == 0:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Xvfb unavailable after 15s: {probe.stderr[-512:]!r}")
+            time.sleep(.2)
+        progress("Xvfb ready")
+        yield env
+        if server.poll() is not None:
+            raise RuntimeError(f"Xvfb exited during smoke: {server.returncode}")
+    finally:
+        stop(server)
 
 
 def check_fresh(db):
@@ -75,12 +122,12 @@ def synthetic_reply(cli, env, locked=False):
             thread.join()
             del env["OLLAMA_HOST"]
             del env["TWYN_OLLAMA_ONLY"]
-    print("Synthetic OpenAI streaming response passed")
+    progress(f"Synthetic OpenAI streaming response passed (locked={locked})")
 
 
-def run(args, home):
+def run(args, home, source=None):
     binary = args.cli.resolve()
-    env = {k: v for k, v in os.environ.items() if k.upper() in {
+    env = {k: v for k, v in (os.environ if source is None else source).items() if k.upper() in {
         "PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMFILES",
         "PROGRAMFILES(X86)", "PROGRAMDATA", "DISPLAY", "XAUTHORITY", "LANG",
     }}
@@ -91,18 +138,24 @@ def run(args, home):
                WEBVIEW2_USER_DATA_FOLDER=str(Path(home, "webview")))
 
     def cli(*args):
-        return subprocess.check_output(
-            [binary, *args], env=env, timeout=30, encoding="utf-8",
-            stderr=subprocess.PIPE, cwd=home
-        ).strip()
+        progress(f"terminal: {' '.join(args[:2])}")
+        try:
+            return subprocess.check_output(
+                [binary, *args], env=env, timeout=30, encoding="utf-8",
+                stderr=subprocess.PIPE, cwd=home
+            ).strip()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            progress(f"terminal stderr tail: {(exc.stderr or '')[-2048:]!r}")
+            raise
 
     version = cli("--version")
-    print(version)
+    progress(version)
     assert version.startswith("twyn ")
     if args.version:
         assert version == "twyn " + args.version
     assert "lockdown" in cli("--help")
     assert "--model" in cli("ask", "--help")
+    progress("terminal: invalid model argument")
     missing = subprocess.run(
         [binary, "ask", "--model"], env=env, cwd=home,
         timeout=20, text=True, capture_output=True
@@ -114,15 +167,17 @@ def run(args, home):
             synthetic_reply(cli, env, locked=True)
     synthetic_reply(cli, env)
 
-    def launch(first_db=None):
-        with subprocess.Popen([args.desktop.resolve()], env=env, cwd=home,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as app:
+    def launch(stage, first_db=None):
+        progress(f"desktop: {stage}")
+        with tempfile.TemporaryFile(dir=home) as errors:
+            app = subprocess.Popen([args.desktop.resolve()], env=env, cwd=home,
+                                   stdout=subprocess.DEVNULL, stderr=errors)
             try:
-                app.wait(timeout=10)
-                raise RuntimeError(f"Desktop exited early: {app.returncode}")
-            except subprocess.TimeoutExpired:
-                pass
-            try:
+                try:
+                    app.wait(timeout=10)
+                    raise RuntimeError(f"Desktop exited early: {app.returncode}")
+                except subprocess.TimeoutExpired:
+                    pass
                 # Cold WebView2 startup can outlast the initial survival check.
                 # Wait for the UI's first write, then check the exact state after exit.
                 deadline = time.monotonic() + 35
@@ -140,20 +195,21 @@ def run(args, home):
                         raise RuntimeError(f"Desktop exited during startup: {app.returncode}")
                     except subprocess.TimeoutExpired:
                         pass
+                else:
+                    if first_db:
+                        raise RuntimeError("Desktop did not create a chat within startup deadline")
+            except Exception:
+                errors.seek(max(0, errors.seek(0, os.SEEK_END) - 2048))
+                progress(f"desktop stderr tail: {errors.read(2048)!r}")
+                raise
             finally:
-                if app.poll() is None:
-                    app.terminate()
-                    try:
-                        app.wait(timeout=8)
-                    except subprocess.TimeoutExpired:
-                        app.kill()
-                        raise
+                stop(app)
     if not args.terminal_only:
         fresh = Path(home, "fresh")
         fresh.mkdir()
         env["TWYN_HOME"] = str(fresh)
         assert cli("lockdown", "on") == "Lockdown: on"
-        launch(fresh / "chats.sqlite3")
+        launch("first launch", fresh / "chats.sqlite3")
         with closing(sqlite3.connect((fresh / "chats.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
             check_fresh(db)
         # Older profiles predate the HUD column. Keep the test offline during migration.
@@ -169,14 +225,14 @@ def run(args, home):
                 INSERT INTO chat VALUES(42,'Sample','Unsent','');
                 INSERT INTO turn VALUES(42,'Hi','Hello');
             """)
-        for _ in range(2):
-            launch()
+        for stage in ("migration", "restart"):
+            launch(stage)
             with closing(sqlite3.connect(saved)) as db:
                 assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert db.execute("SELECT title,draft,hud FROM chat WHERE id=42").fetchone() == ("Sample","Unsent",0)
                 assert db.execute("SELECT q,a FROM turn WHERE chat=42").fetchall() == [("Hi","Hello")]
             assert cli("lockdown", "status") == "Lockdown: on"
-        print("Desktop first run, profile migration, restart and Lockdown passed")
+        progress("Desktop first run, profile migration, restart and Lockdown passed")
 
 
 if __name__ == "__main__":
@@ -187,10 +243,14 @@ if __name__ == "__main__":
     parser.add_argument("--cli", type=Path, default=Path("target/debug/twyn" + suffix))
     parser.add_argument("--desktop", type=Path, default=Path("target/debug/twyn-desktop" + suffix))
     parser.add_argument("--terminal-only", action="store_true")
+    parser.add_argument("--isolated-xvfb", action="store_true",
+                        help="start a private X server inside the disposable distro container")
     parser.add_argument("--version")
     profile = tempfile.TemporaryDirectory()
     try:
-        run(parser.parse_args(), profile.name)
+        args = parser.parse_args()
+        with (isolated_display(profile.name) if args.isolated_xvfb else nullcontext()) as source:
+            run(args, profile.name, source)
     finally:
         # WebView2 helpers may still be releasing the disposable profile.
         for attempt in range(21):

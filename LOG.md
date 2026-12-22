@@ -103,3 +103,6 @@
 2026-12-22 15:51 | Twyn (desktop, local) | Centered chat notices just above the composer, removed duplicate sleep and wake labels, and replaced floating chat notices with plain text.
 2026-12-22 15:51 | Twyn (desktop, local) | Kept a single wake request active through local startup and delayed server review, preserving explicit consent and Lockdown.
 2026-12-22 15:51 | Twyn (tests, local) | Checked notice spacing, double-click suppression, delayed server consent, automatic continuation and draft focus at three sizes.
+2026-12-22 16:39 | Twyn (tests, local) | Added Docker init, an inner deadline and targeted timeout cleanup for the Ubuntu and Debian packaged smoke runs.
+2026-12-22 16:39 | Twyn (tests, local) | Replaced the distro xvfb-run handshake with authenticated Xvfb readiness checks, bounded shutdown, flushed progress and failure tails.
+2026-12-22 16:39 | Twyn (tests, local) | Added offline regression tests for container isolation, deadlines, display cleanup, diagnostics and simulated terminal and desktop checks.

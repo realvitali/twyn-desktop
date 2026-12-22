@@ -57,8 +57,12 @@ def exercise():
         x("type", "follow")
         x("key", "shift+Return")
         x("type", "up")
+        # Leave before the debounced draft save completes the synthetic stream.
+        x("windowactivate", "--sync", other)
         expect("Completed")
         time.sleep(.3)
+        assert x("getactivewindow") == other, "Reply completion stole focus"
+        x("windowactivate", "--sync", w)
         x("type", "!")
         expect("Follow-up preserved")
         x("key", "ctrl+n")

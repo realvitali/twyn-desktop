@@ -67,7 +67,7 @@ listen("ready", ({ payload }) => {
   finishWake();
   state.engine = { status: "ready", stage: "", percent: 100, error: "", model: payload };
   showEngine();
-  if (resume && state.page === "chat" && !state.ask && !$(".modal:not([hidden])"))
+  if (resume && document.hasFocus() && state.page === "chat" && !state.ask && !$(".modal:not([hidden])"))
     $("#message").focus({preventScroll:true});
   // A different model can mean a different body.
   if (!$("#app").hidden) invoke("look_now").then(showLook);
@@ -230,7 +230,7 @@ $("#reconnect").onclick = async () => {
     if (state.wake === attempt) { clearWake(); showEngine(); }
   } else if (state.engine.review && !state.boot.lockdown) await reviewWake(attempt);
   else await reconnect("retry_setup", {}, true);
-  if (state.page === "chat" && !state.ask && document.activeElement === document.body)
+  if (state.page === "chat" && !state.ask && document.activeElement === document.body && document.hasFocus())
     focusChat();
 };
 $("#leave-lockdown").onclick = () => changeLockdown(false);
@@ -1193,17 +1193,8 @@ function grow() {
 
 $("#composer").onsubmit = (e) => { e.preventDefault(); state.running ? stop() : send(); };
 function focusChat() {
-  const box = $("#message");
-  box.focus({preventScroll:true});
-  invoke("focus_composer").then(() => {
-    // A click that reactivates a window can blur the field after pointerdown.
-    // Never override another input, approval, text selection or active editor.
-    if (document.activeElement === document.body && state.page === "chat" &&
-        !state.ask && !$(".modal:not([hidden])") && !window.getSelection()?.toString())
-      box.focus({preventScroll:true});
-  }).catch(() => {
-    if (!document.hasFocus()) toast("Couldn't focus the chat window.");
-  });
+  // The window manager owns activation. An IPC request may arrive after Alt+Tab.
+  $("#message").focus({preventScroll:true});
 }
 // Keyboard ownership is independent of the animation lease. A paused mirror
 // can still have a HUD editor open when a desktop field is clicked.

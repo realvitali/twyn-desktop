@@ -944,7 +944,6 @@ fn main() {
             search_chats,
             open_chat,
             save_draft,
-            composer::focus_composer,
             new_chat,
             greet,
             delete_chat,

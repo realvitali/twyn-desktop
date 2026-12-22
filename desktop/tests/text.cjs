@@ -63,7 +63,7 @@ async function recovery() {
   const nodes = {}, calls = [];
   const state = {page:"chat",boot:{model:"tabbyapi:fixture",user_services:true,lockdown:false},engine:{status:"asleep",error:"Not answering"}};
   const $ = name => name === "#naming .setup" || name === "#live .waking" ? null : (nodes[name] ??= {});
-  const ui = {state,$,document:{},setTimeout(){},clearTimeout(){},resting(){},toast(){},focusChat(){},awake:()=>false,invoke:async cmd=>cmd==="can_start_tabby"?false:calls.push(cmd),
+  const ui = {state,$,document:{hasFocus:()=>false},setTimeout(){},clearTimeout(){},resting(){},toast(){},focusChat(){},awake:()=>false,invoke:async cmd=>cmd==="can_start_tabby"?false:calls.push(cmd),
     confirmDialog:async()=>false,changeLockdown:()=>calls.push("lockdown"),openPage:()=>calls.push("models")};
   vm.runInNewContext(app.slice(app.indexOf("function showEngine()"),app.indexOf("// ── First run")),ui);
   ui.showEngine();

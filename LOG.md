@@ -108,3 +108,5 @@
 2026-12-22 16:39 | Twyn (tests, local) | Added offline regression tests for container isolation, deadlines, display cleanup, diagnostics and simulated terminal and desktop checks.
 2026-12-22 16:40 | Twyn (desktop, local) | Removed wake light blackouts, resized before drawing and restored a software body after WebGL loss.
 2026-12-22 16:40 | Twyn (tests, local) | Added continuous wake light and WebGL loss regressions and pinned native and WebKit checks to macOS 15.
+2026-12-22 16:42 | Twyn (desktop, local) | Removed native activation requests from chat and gated delayed wake focus on the active document.
+2026-12-22 16:42 | Twyn (tests, local) | Switched to another window during a streamed reply and verified it stayed active through completion.

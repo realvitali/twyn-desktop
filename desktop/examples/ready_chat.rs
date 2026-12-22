@@ -171,8 +171,7 @@ fn main() {
             refocused,
             finish_stream,
             world_volume,
-            ui_log,
-            composer::focus_composer
+            ui_log
         ])
         .run(tauri::generate_context!())
         .unwrap();

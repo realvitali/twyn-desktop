@@ -292,17 +292,19 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
   if (film) resolve.material.defines.FILM_RESOLVE = 1;
   composer.addPass(resolve);
 
+  let width = 0, height = 0;
   function resize() {
-    const w = film ? canvas.width : canvas.clientWidth || 1, h = film ? canvas.height : canvas.clientHeight || 1;
+    const w = film ? canvas.width : canvas.clientWidth, h = film ? canvas.height : canvas.clientHeight;
+    if (!w || !h || (w === width && h === height)) return;
+    width = w;
+    height = h;
     renderer.setSize(w, h, false);
     const samples = film ? 2 : 1;
     composer.setSize(w * samples, h * samples);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
-  const observer = new ResizeObserver(resize);
-  if (!film) observer.observe(canvas);
-  resize();
+  if (film) resize();
 
   // ── What it's doing → its form and the words above it ───────────────────────
   const state = { kind: "idle", formA: 0, formB: 0, t: 1, since: 0, writeUpTo: 0, flash: 0, voice: 0 };
@@ -346,6 +348,10 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
   let last = performance.now();
 
   if (!film) renderer.setAnimationLoop((nowMs) => {
+    // setSize clears the drawing buffer. Never do it in a ResizeObserver
+    // after the frame was drawn, or shrink it to a pixel while in Settings.
+    if (!canvas.clientWidth || !canvas.clientHeight) { last = nowMs; return; }
+    resize();
     const now = nowMs / 1000, dt = Math.min(0.05, (nowMs - last) / 1000);
     last = nowMs;
     apply(now);
@@ -419,7 +425,6 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
     stop() {
       detach();
       renderer.setAnimationLoop(null);
-      observer.disconnect();
       body.geometry.dispose();
       material.dispose();
       behind.dispose();

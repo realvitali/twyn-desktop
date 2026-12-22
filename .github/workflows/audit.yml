@@ -14,7 +14,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, browser: chromium }
           - { os: windows-latest, browser: chromium }
-          - { os: macos-latest, browser: webkit }
+          - { os: macos-15, browser: webkit }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -50,7 +50,7 @@ jobs:
           - { os: ubuntu-22.04, platform: linux-x86_64, bundles: "appimage,deb" }
           - { os: ubuntu-22.04-arm, platform: linux-aarch64 }
           - { os: windows-latest, platform: windows-x86_64, bundles: nsis }
-          - { os: macos-latest, platform: macos-aarch64, bundles: "app,dmg" }
+          - { os: macos-15, platform: macos-aarch64, bundles: "app,dmg" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     env:

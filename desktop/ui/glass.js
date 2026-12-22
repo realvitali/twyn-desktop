@@ -192,13 +192,12 @@ class WakeLight {
   status = "idle";
   progress = 0;
   level = 0;
-  phase = 0;
   light = 0;
   energy = 0;
 
   update({status, percent, stage}) {
     if (status === "loading") {
-      if (this.status !== "loading") this.progress = this.phase = 0;
+      if (this.status !== "loading") this.progress = 0;
       // A finished download is only the first part of starting a model.
       const loading = /^(loading the model|waking )/i.test(stage || "");
       const part = Math.min(1, Math.max(0, (percent || 0) / 100));
@@ -214,11 +213,8 @@ class WakeLight {
     const rate = target < this.level ? 5 : ready ? 1.9 : 1.15;
     this.level += (target - this.level) * (reducedMotion ? 1 : 1 - Math.exp(-rate * dt));
     if (this.level < .002 && !target) this.level = 0;
-    // Start with a slow blink. Between pulses the core holds more light as it fills.
-    this.phase += dt * (2.9 + 1.4 * this.level);
-    const pulse = .5 - .5 * Math.cos(this.phase);
-    const depth = reducedMotion ? 0 : Math.max(0, 1 - this.level) ** 2;
-    this.light = this.level * (1 - depth * (1 - pulse));
+    // The renderer already breathes. A second pulse here used to black out the core.
+    this.light = this.level;
     this.energy = this.level * this.level;
   }
 }
@@ -463,8 +459,16 @@ function glass(canvas, options = {}) {
   let current = null, usingWorld = false, stopped = false, doing = null;
   const wanted = () => !options.software && !!characterFactory && !visuals.lite;
 
+  function lost(event) {
+    if (stopped || event.target !== canvas) return;
+    // A lost WebGL context cannot paint the next frame. Keep the wake state
+    // and switch this body to the 2D renderer until the next model change.
+    options.software = true;
+    start();
+  }
   function start() {
     if (stopped) return;
+    canvas.removeEventListener?.("webglcontextlost", lost);
     current?.stop();
     // A WebGL canvas keeps its first context, so a change of renderer needs a fresh canvas.
     if (current) {
@@ -486,6 +490,7 @@ function glass(canvas, options = {}) {
       // Never retry the same failing shader while opening the chat.
       current = flatGlass(canvas, options);
     }
+    if (!options.software) canvas.addEventListener?.("webglcontextlost", lost);
     if (doing) activity(...doing);
   }
   function activity(kind, text = "") {
@@ -513,6 +518,7 @@ function glass(canvas, options = {}) {
     busy(on) { current?.busy(on); },
     stop() {
       stopped = true;
+      canvas.removeEventListener?.("webglcontextlost", lost);
       window.removeEventListener("visuals", onChange);
       window.removeEventListener("twyn-character-ready", onChange);
       current?.stop();

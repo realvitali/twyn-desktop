@@ -106,3 +106,5 @@
 2026-12-22 16:39 | Twyn (tests, local) | Added Docker init, an inner deadline and targeted timeout cleanup for the Ubuntu and Debian packaged smoke runs.
 2026-12-22 16:39 | Twyn (tests, local) | Replaced the distro xvfb-run handshake with authenticated Xvfb readiness checks, bounded shutdown, flushed progress and failure tails.
 2026-12-22 16:39 | Twyn (tests, local) | Added offline regression tests for container isolation, deadlines, display cleanup, diagnostics and simulated terminal and desktop checks.
+2026-12-22 16:40 | Twyn (desktop, local) | Removed wake light blackouts, resized before drawing and restored a software body after WebGL loss.
+2026-12-22 16:40 | Twyn (tests, local) | Added continuous wake light and WebGL loss regressions and pinned native and WebKit checks to macOS 15.

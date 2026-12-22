@@ -31,6 +31,33 @@ const { Spin, WakeLight } = vm.runInContext("({Spin, WakeLight})", context);
   software.stop();
 }
 {
+  const lost = new EventTarget();
+  const replacement = new EventTarget();
+  const events = [];
+  Object.assign(lost, {
+    classList:{contains:()=>true}, cloneNode:()=>replacement,
+    replaceWith:node=>assert.equal(node,replacement),
+  });
+  const test = vm.createContext({
+    window:{ addEventListener(){}, removeEventListener(){},
+      twynCharacter:()=>({stop(){events.push("stop")}, activity(){}}) },
+    visuals:{lite:false}, reducedMotion:false,
+  });
+  vm.runInContext(fs.readFileSync(require.resolve("../ui/glass.js"), "utf8"), test);
+  test.twynWords = () => ({say:t=>events.push(t), remove(){}});
+  test.flatGlass = canvas => {
+    assert.equal(canvas,replacement);
+    events.push("fallback");
+    return {stop(){}};
+  };
+  const body = test.glass(lost);
+  body.activity("web","reading");
+  lost.dispatchEvent(new Event("webglcontextlost"));
+  lost.dispatchEvent(new Event("webglcontextlost"));
+  assert.deepEqual(events,["stop","fallback","reading"]);
+  body.stop();
+}
+{
   const spin = new Spin({chat:true});
   const {mirrorPose, syncSpin} = context;
   const frames=[];
@@ -73,9 +100,14 @@ for (const hz of [30, 60, 120, 144]) {
   assert.equal(wake.light, 0);
   wake.update({status:"loading"});
   advance(1);
-  const blink = wake.light;
+  const initial = wake.light;
   advance(1);
-  assert.ok(blink > .09 && wake.light < blink);
+  assert.ok(initial > .09 && wake.light >= initial);
+  for (let i=0; i<hz*4; i++) {
+    const previous = wake.light;
+    wake.step(1/hz);
+    assert.ok(wake.light >= previous, "loading should never blink off");
+  }
   wake.update({status:"loading", stage:"Loading the model", percent:80});
   advance(3);
   assert.ok(wake.light > .57 && wake.light < .8);

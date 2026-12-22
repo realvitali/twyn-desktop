@@ -174,7 +174,12 @@ void main() {
   float r = coreDistance(p, inside, travel);
   float blur = .075 + .055 * travel + .04 * fresnel;
   float center = exp(-r * r / (blur * blur));
-  float scatter = exp(-4.2 * length(cross(p, ray)));
+  float radial = length(cross(p, ray));
+  #ifndef FILM_SOLID
+  // Retain the emitter when a rotating facet bends its image off center.
+  center = max(center, .90 * exp(-radial * radial / .0225));
+  #endif
+  float scatter = exp(-4.2 * radial);
   float caustic = exp(-coreDistance(q, bounce, 1.) * 5.) * (trapped ? .67 : .18);
   float light = breath + .74 * strike;
   float spill = (.24 + .3 * strike) * sqrt(edge) + .095 * fresnel;
@@ -226,7 +231,7 @@ const AXIS = new THREE.Vector3(0, 1, 0);
  */
 export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", words, wake, film = false } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true,
-    premultipliedAlpha: true, failIfMajorPerformanceCaveat: true });
+    premultipliedAlpha: true, preserveDrawingBuffer: !film, failIfMajorPerformanceCaveat: true });
   renderer.setPixelRatio(film ? 1 : Math.min(devicePixelRatio || 1, 1.6));
   renderer.setClearColor(0x000000, 0);
   const scene = new THREE.Scene();

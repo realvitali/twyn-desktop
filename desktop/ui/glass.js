@@ -98,7 +98,9 @@ void main() {
   float r = coreDistance(p, inside, travel);
   float blur = .075 + .055 * travel + .04 * fresnel;
   float center = exp(-r * r / (blur * blur));
-  float scatter = exp(-4.2 * length(cross(p, ray)));
+  float radial = length(cross(p, ray));
+  center = max(center, .90 * exp(-radial * radial / .0225));
+  float scatter = exp(-4.2 * radial);
   vec3 second;
   float reflectedR = coreDistance(exitPoint, bounce, traceGlass(exitPoint, bounce, second));
   float caustic = exp(-reflectedR * 5.) * (trapped ? .67 : .18);
@@ -302,7 +304,7 @@ function lightweightGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", sp
   // Supersample the small chat canvas instead of multisampling the full quad.
   const chat = canvas.classList.contains("twyn-glass");
   const gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false, alpha: true,
-    failIfMajorPerformanceCaveat: true });
+    preserveDrawingBuffer: chat, failIfMajorPerformanceCaveat: true });
   if (!gl) return flatGlass(canvas, {shape, color, speed, wake});
   const compile = (type, src) => {
     const s = gl.createShader(type);

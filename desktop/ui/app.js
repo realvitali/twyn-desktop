@@ -35,9 +35,25 @@ const state = {
 // ── Engine status (sidebar and first run) ────────────────────────────────────
 
 listen("setup", ({ payload }) => {
-  state.engine = { status: "loading", stage: payload.stage, percent: payload.percent, error: "" };
+  const { stage, percent, done, total } = payload;
+  const last = state.engine;
+  const from = last.stage === stage && last.from ? last.from : { done, at: Date.now() };
+  const detail = stage.startsWith("Downloading") ? downloaded(done, total, from) : "";
+  state.engine = { status: "loading", stage, percent, error: "", detail, from };
   showEngine();
 });
+
+/** "1.2 of 5.0 GB · about 6 min left", going by the speed since `from`. */
+function downloaded(done, total, from) {
+  if (!total) return "";
+  const [unit, name, digits] = total >= 1024 ** 3 ? [1024 ** 3, "GB", 1] : [1024 ** 2, "MB", 0];
+  const size = `${(done / unit).toFixed(digits)} of ${(total / unit).toFixed(digits)} ${name}`;
+  const seconds = (Date.now() - from.at) / 1000;
+  if (seconds < 3 || done <= from.done) return size;
+  const left = (total - done) / ((done - from.done) / seconds) / 60;
+  return `${size} · ${left < 1 ? "under a minute" : left < 90 ? `about ${Math.round(left)} min` : `about ${Math.round(left / 60)} hours`} left`;
+}
+
 // The chosen model's server isn't answering (Twyn keeps knocking and connects when it's back).
 listen("asleep", ({ payload }) => {
   state.engine = { status: "asleep", stage: "", percent: null, error: payload };
@@ -101,7 +117,7 @@ function showEngine() {
   const setup = $("#naming .setup");
   if (!setup) return;
   $(".setup-stage", setup).textContent =
-    e.status === "ready" ? "Your twyn is awake." : e.status === "loading" ? e.stage : "";
+    e.status === "ready" ? "Your twyn is awake." : e.status === "loading" ? [e.stage, e.detail].filter(Boolean).join(" · ") : "";
   const bar = $(".bar", setup);
   bar.classList.toggle("indeterminate", e.status === "loading" && e.percent == null);
   $("i", bar).style.width = `${e.status === "ready" ? 100 : e.percent || 0}%`;
@@ -139,7 +155,7 @@ $("#local-port").onclick = async () => {
 
 // ── First run ─────────────────────────────────────────────────────────────────
 
-const intro = { data: null, pick: 0, stops: [], skip: null };
+const intro = { data: null, pick: 0, stops: [], skip: null, named: false };
 
 function stage(id) {
   document.querySelectorAll(".stage").forEach((s) => s.classList.toggle("on", s.id === id));
@@ -163,6 +179,14 @@ async function runIntro() {
   $("#intro").hidden = false;
   intro.data = await invoke("intro");
   const d = intro.data;
+
+  // Closed during setup: carry on with the twyn that was chosen.
+  const { model, model_label, name } = state.boot;
+  if (model) {
+    await choose({ id: model, label: model_label }, name);
+    if (!$("#naming").classList.contains("on")) showChoices();
+    return;
+  }
 
   // 1. The scan: a wireframe being scanned while the computer is read out.
   stage("scan");
@@ -222,7 +246,7 @@ function showChoices() {
   intro.pick = Math.max(0, d.choices.findIndex((c) => c.id === d.recommended));
   d.choices.forEach((c, i) => {
     const canvas = h("canvas");
-    const card = h("div", { class: "card-choice", tabindex: 0, style: `--c:${c.color || "#cfd6dd"}`, onclick: () => select(i), ondblclick: choose },
+    const card = h("div", { class: "card-choice", tabindex: 0, style: `--c:${c.color || "#cfd6dd"}`, onkeydown: (e) => e.key === "Enter" && select(i), onclick: () => select(i), ondblclick: choose },
       canvas,
       c.id === d.recommended ? h("span", { class: "badge" }, "recommended for this computer") : null,
       h("p", { class: "title" }, c.title || c.label),
@@ -256,35 +280,44 @@ document.addEventListener("keydown", (e) => {
   const n = intro.data.choices.length;
   if (e.key === "ArrowRight") select((intro.pick + 1) % n);
   if (e.key === "ArrowLeft") select((intro.pick + n - 1) % n);
-  if (e.key === "Enter") choose();
+  if (e.key === "Enter" && !e.target.closest("button")) choose();
 });
 $("#pick").onclick = () => choose();
 
-async function choose(model) {
+async function choose(model, name = "") {
   const c = await checkCapacity(model || intro.data.choices[intro.pick]);
   if (!c) return;
   intro.stops.forEach((s) => s());
   intro.stops = [];
   state.engine = { status: "loading", stage: "Starting", percent: null, error: "" };
   stage("naming");
-  intro.stops.push(glass($("#naming .chosen-shape"), { shape: c.shape || "icosahedron", color: c.color || "#9fe0ff", speed: 0.45, zoom: 0.9 }).stop);
   $("#naming-title").textContent = c.title ? `${c.title} · ${c.label}` : c.label;
-  $("#name-input").value = "";
+  $("#name-input").value = name;
+  intro.named = !!name;
   showEngine();
   setTimeout(() => $("#name-input").focus(), 400);
   try { await invoke("use_model", { id: c.id }); }
   catch (e) { state.engine = { status: "error", error: String(e) }; showEngine(); }
+  const { shape, color } = await invoke("look_now");
+  intro.stops.push(glass($("#naming .chosen-shape"), { shape, color, speed: 0.45, zoom: 0.9 }).stop);
 }
 
 // 5. Name it while it downloads; wake it once both are done.
 function updateWake() {
-  const named = $("#name-input").value.trim().length > 0;
-  $("#wake").disabled = !(named && state.engine.status === "ready");
-  $("#wake").textContent = state.engine.status === "ready" || !named ? "Wake up" : "Waking up when it's ready…";
+  if (intro.named && state.engine.status === "ready") return wake();
+  $("#wake").disabled = intro.named || !$("#name-input").value.trim();
+  $("#wake").textContent = intro.named ? "Waking up when it's ready…" : "Wake up";
 }
-$("#name-input").addEventListener("input", updateWake);
-$("#name-form").onsubmit = (e) => { e.preventDefault(); if (!$("#wake").disabled) wake(); };
-$("#wake").onclick = wake;
+$("#name-input").addEventListener("input", () => { intro.named = false; updateWake(); });
+$("#name-form").onsubmit = (e) => { e.preventDefault(); if (!$("#wake").disabled) named(); };
+$("#wake").onclick = named;
+
+function named() {
+  intro.named = true;
+  invoke("rename", { name: $("#name-input").value }).catch((e) => toast(String(e)));
+  updateWake();
+}
+
 $("#retry").onclick = async () => {
   try {
     const current = await invoke("look_now");
@@ -296,9 +329,10 @@ $("#back-to-choose").onclick = async () => { await invoke("cancel_setup"); showC
 $("#manual").onclick = () => pickManually();
 
 async function wake() {
+  intro.named = false;
   try {
     await invoke("finish_intro", { name: $("#name-input").value });
-  } catch (e) { return toast(String(e)); }
+  } catch (e) { updateWake(); return toast(String(e)); }
   intro.stops.forEach((s) => s());
   $("#intro").hidden = true;
   await enterApp(true);
@@ -307,14 +341,15 @@ async function wake() {
 /** Every model, for people who know what they want. */
 async function pickManually() {
   const rows = await invoke("model_list");
-  const network = await networkButton(() => { close(); return pickManually(); });
+  const refresh = () => { close(); return pickManually(); };
+  const network = await networkButton(refresh);
   const close = () => modal.remove();
   const modal = h("div", { class: "modal", onclick: (e) => e.target === modal && close() },
     h("div", { class: "card glass model-picker" },
       h("h2", {}, "All models"),
       h("p", { class: "dim" }, "Twyn's suggestions are tuned to this computer. A model that doesn't fit will be slow or won't start."),
       network,
-      h("div", {class:"model-options"}, rows.map((r) => modelRow(r, async () => { close(); await choose({ id: r.id, label: r.label }); }))),
+      h("div", {class:"model-options"}, rows.map((r) => modelRow(r, async () => { close(); await choose({ id: r.id, label: r.label }); }, refresh))),
       h("div", { class: "row" }, h("button", { onclick: close }, "Back")),
     ));
   document.body.append(modal);
@@ -1561,7 +1596,7 @@ async function networkButton(refresh) {
   } }, "Review network servers…");
 }
 
-function modelRow(r, onUse) {
+function modelRow(r, onUse, refresh) {
   const offline = r.current && ["error", "asleep"].includes(state.engine.status);
   const tags = [
     r.current ? (offline ? "offline" : "selected") : null,
@@ -1580,7 +1615,7 @@ function modelRow(r, onUse) {
     r.installed && !r.current && !r.served_by ? h("button", { class: "del", title: "Remove from this computer", onclick: async () => {
       if (!(await confirmDialog(`Remove ${r.label}?`, `Frees ${r.gb.toFixed(1)} GB. You can download it again later.`, "Remove"))) return;
       await invoke("remove_model", { id: r.id }).catch((e) => toast(String(e)));
-      renderModels();
+      refresh();
     } }, "Remove") : null,
   );
 }
@@ -1605,7 +1640,7 @@ async function renderModels() {
       toast(selected.installed ? `Switching to ${selected.label}` : `Downloading ${selected.label}. You can keep chatting once it's ready.`);
       renderModels();
     } catch (e) { toast(String(e)); }
-  })));
+  }, renderModels)));
 }
 
 async function factoryReset() {

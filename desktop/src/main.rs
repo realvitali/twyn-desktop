@@ -226,8 +226,8 @@ async fn approve_server(t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>, url: Str
 }
 
 #[tauri::command]
-fn cancel_setup(t: State<'_, Arc<Twyn>>) {
-    t.cancel_setup();
+fn cancel_setup(t: State<'_, Arc<Twyn>>) -> Res<()> {
+    t.unchoose().map_err(text)
 }
 
 #[tauri::command]

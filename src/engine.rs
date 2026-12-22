@@ -423,8 +423,7 @@ impl Server {
             let bin = match ensure(http, &variant, progress).await {
                 Ok(b) => b,
                 Err(e) => {
-                    let e = e.context(format!("engine {variant} unavailable"));
-                    crate::log_error(&e);
+                    crate::log_error(&anyhow::anyhow!("engine {variant} unavailable: {e:#}"));
                     last = Some(e);
                     continue;
                 }

@@ -90,6 +90,72 @@ async function recovery() {
   assert.equal($("#reconnect").hidden,true);
 }
 recovery().catch(e=>{console.error(e);process.exitCode=1;});
+async function setup() {
+  const events = {}, calls = [], nodes = {};
+  const node = () => ({value:"",style:{},classList:{toggle(){},contains:()=>true},addEventListener:(name,fn)=>{events[name]=fn;},focus(){}});
+  const ui = {
+    state:{engine:{}, boot:{}}, $:name=>nodes[name]??=node(), listen:(name,fn)=>{events[name]=fn;},
+    document:{querySelector(){},addEventListener:(name,fn)=>{events[name]=fn;}},
+    h:(tag,props,...children)=>({tag,props,children:children.flat()}), glass:(_,look)=>{calls.push(["glass",look]);return {stop(){}};},
+    toast(){}, setTimeout(){}, stage(){}, resting(){}, fillWaking(){}, awake:()=>true,
+    checkCapacity:async m=>m, confirmDialog:async()=>true, enterApp:async()=>{calls.push(["enterApp"]);},
+    invoke:async(name,args)=>{calls.push([name,args]);return {shape:"cube",color:"#fff"};}
+  };
+  const section=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)));
+  vm.runInNewContext([
+    section("const intro = ", "function stage(").replace("const","var"),
+    section('listen("setup"', "// The chosen model's server"),
+    section("function showEngine(", "// ── First run"),
+    section('document.addEventListener("keydown"', '$("#retry")'),
+    section("async function wake(", "/** Every model"),
+    section("async function runIntro(", "  // 1. The scan")+"}",
+    section("function modelRow(", "async function renderModels(")
+  ].join("\n"),ui);
+  const settle=async()=>{await new Promise(setImmediate);return calls.splice(0);};
+  ui.intro.data={choices:[{id:"a"},{id:"b"}]};
+  ui.intro.pick=1;
+
+  // Enter chooses a twyn, except on a button, which does its own thing.
+  events.keydown({key:"Enter",target:{closest:()=>({})}});
+  assert.equal((await settle()).length,0);
+  events.keydown({key:"Enter",target:{closest:()=>null}});
+  assert.equal((await settle()).find(c=>c[0]==="use_model")[1].id,"b");
+
+  // A download says how much is left.
+  let now=0;
+  const GB=1024**3;
+  ui.Date={now:()=>now};
+  const step=(done,at)=>{now=at;events.setup({payload:{stage:"Downloading the model",percent:0,done,total:5*GB}});return ui.state.engine.detail;};
+  assert.equal(step(GB,0),"1.0 of 5.0 GB");
+  assert.equal(step(2*GB,60000),"2.0 of 5.0 GB · about 3 min left");
+
+  // Named before it's ready, it wakes by itself.
+  nodes["#name-input"].value="Nova";
+  nodes["#wake"].onclick();
+  assert.equal(nodes["#wake"].disabled,true);
+  await settle();
+  ui.state.engine={status:"ready"};
+  ui.showEngine();
+  assert.deepEqual((await settle()).map(c=>c[0]),["finish_intro","enterApp"]);
+
+  // A twyn picked from the full list comes without a shape, so its own is looked up.
+  await ui.choose({id:"c",label:"C"});
+  assert.equal((await settle()).find(c=>c[0]==="glass")[1].shape,"cube");
+
+  // Closed during setup: back to the chosen twyn and its name, not to the start.
+  ui.state.boot={model:"d",model_label:"D",name:"Nova"};
+  await ui.runIntro();
+  assert.deepEqual((await settle()).map(c=>c[0]),["intro","use_model","look_now","glass"]);
+  assert.equal(nodes["#name-input"].value,"Nova");
+  assert.equal(nodes["#wake"].disabled,true);
+
+  // Removing a model redraws the list it was removed from.
+  let redrawn=0;
+  const row=ui.modelRow({id:"a",label:"A",gb:1,installed:true},()=>{},()=>redrawn++);
+  await row.children.find(c=>c?.props?.class==="del").props.onclick();
+  assert.equal(redrawn,1);
+}
+setup().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);
 for (const mode of ["auto","unsafe"]) for (const verb of ["Ran","Starting"]) {
   const label = `${verb} without asking (${mode} mode): Run: df`;

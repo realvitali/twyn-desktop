@@ -300,7 +300,7 @@ impl Twyn {
                 tokio::spawn(async move {
                     while let Some(step) = progress.recv().await {
                         let percent = (step.done * 100).checked_div(step.total);
-                        let _ = app.emit("setup", json!({"stage": step.stage, "percent": percent}));
+                        let _ = app.emit("setup", json!({"stage": step.stage, "percent": percent, "done": step.done, "total": step.total}));
                     }
                 })
             };
@@ -352,6 +352,15 @@ impl Twyn {
             }
         });
         *hold(&self.setup) = Some(task);
+    }
+
+    /// Back to choosing during the first run: stop, and forget the choice so Twyn doesn't
+    /// return to it next time.
+    pub fn unchoose(&self) -> Result<()> {
+        self.cancel_setup();
+        *hold(&self.engine) = None;
+        hold(&self.model).clear();
+        store::set(&self.db(), "model", "")
     }
 
     /// Stop downloading or loading a model (a download resumes later).

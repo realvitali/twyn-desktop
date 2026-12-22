@@ -164,8 +164,8 @@ impl Onboard {
                 K::Backspace if !self.named => {
                     self.name.pop();
                 }
-                K::Enter if self.named => return Action::Retry,
-                K::Enter if !self.name.trim().is_empty() => {
+                K::Enter if self.named || self.name.trim().is_empty() => return Action::Retry,
+                K::Enter => {
                     self.named = true;
                     return Action::Named;
                 }
@@ -343,7 +343,7 @@ impl Onboard {
         let t = self.t();
         let width = area.width.min(104);
         let r = centered(area, width, area.height.min(36));
-        let [head, _, stage, names, _, info] = Layout::vertical([
+        let [head, below, stage, names, _, info] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(12.min(r.height.saturating_sub(14).max(6))),
@@ -362,7 +362,8 @@ impl Onboard {
                 "select manually (not recommended)".fg(FAINT.lighten()),
             ]))
             .right_aligned(),
-            head,
+            // Beside the title only where there's room for both.
+            if r.width < 88 { below } else { head },
         );
         let n = self.choices.len().max(1) as u16;
         let col_w = stage.width / n;
@@ -487,7 +488,7 @@ impl Onboard {
             Constraint::Length(1),
             Constraint::Length(3),
             Constraint::Length(1),
-            Constraint::Length(3),
+            Constraint::Min(3),
         ])
         .areas(r);
         polyhedron(f, shape, &m.shape, t * 1.1, color, 1.0, Some((color, t)));
@@ -559,8 +560,45 @@ impl Onboard {
                 );
             }
         }
-        f.render_widget(Paragraph::new(lines), progress);
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), progress);
     }
+}
+
+#[test]
+fn the_choose_title_is_clear_at_80_columns() {
+    let hw = Hardware::detect();
+    let mut onboard = Onboard::new(&hw);
+    onboard.go(Stage::Choose);
+    let mut screen = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    let view = View {
+        hw: &hw,
+        progress: None,
+        ready: false,
+        error: "",
+    };
+    screen.draw(|f| onboard.draw(f, &view)).unwrap();
+    let shown = screen.backend().to_string();
+    assert!(shown.contains("choose your twyn"), "{shown}");
+    assert!(shown.contains("m select manually"), "{shown}");
+}
+
+#[test]
+fn a_long_setup_error_is_shown_whole() {
+    let hw = Hardware::detect();
+    let mut onboard = Onboard::new(&hw);
+    onboard.go(Stage::Name);
+    let mut screen = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    let view = View {
+        hw: &hw,
+        progress: None,
+        ready: false,
+        error: "Free up 40816 MB on the drive containing /home/someone/.local/share/twyn/models \
+                before downloading · Ctrl+R to retry",
+    };
+    screen.draw(|f| onboard.draw(f, &view)).unwrap();
+    let shown = screen.backend().to_string();
+    assert!(shown.contains("Ctrl+R to retry"), "{shown}");
+    assert!(shown.contains("enter  try again"), "{shown}");
 }
 
 // ── The logo: "twyn" in a geometric half-block font with a soft bloom ────────

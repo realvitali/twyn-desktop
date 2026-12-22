@@ -600,7 +600,9 @@ fn home(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: b
     let recent = app
         .chats
         .len()
-        .min((area.height.saturating_sub(14)) as usize);
+        .min(area.height.saturating_sub(14).max(1) as usize);
+    // The list moves up once the selected chat is past its end.
+    let first = (selected + 1).saturating_sub(crate::HOME_FIXED + recent);
     let content = 11 + if recent > 0 { recent as u16 + 2 } else { 0 };
     let top = area.y + area.height.saturating_sub(content + 2) / 2;
     let mut y = top;
@@ -682,7 +684,7 @@ fn home(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: b
     y += 1;
     if recent > 0 {
         line(f, Line::from("Recent".fg(th().dim).bold()), &mut y);
-        for (n, c) in app.chats.iter().take(recent).enumerate() {
+        for (n, c) in app.chats.iter().enumerate().skip(first).take(recent) {
             let on = selected == n + crate::HOME_FIXED;
             let right = if on && confirm_delete {
                 "Delete again to remove".to_string()
@@ -726,6 +728,35 @@ fn home(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: b
     };
     f.render_widget(Paragraph::new(hints.fg(th().dim)).centered(), bottom);
     version_tag(f, app, bottom, hints.width());
+}
+
+#[test]
+fn the_selected_chat_is_on_screen() {
+    let mut app = crate::test_app();
+    app.chats = (0..30)
+        .map(|n| crate::Chat {
+            id: n,
+            title: format!("chat {n:02}"),
+            draft: String::new(),
+            updated: 0,
+            turns: vec![],
+        })
+        .collect();
+    for (selected, height) in [(0, 24), (9, 24), (10, 24), (29, 24), (29, 14)] {
+        let shown = drawn(80, height, |f| {
+            home(f, f.area(), &app, selected + crate::HOME_FIXED, false)
+        });
+        assert!(shown.contains(&format!("› chat {selected:02}")), "{shown}");
+    }
+}
+
+/// What a test sees on a screen of this size.
+#[cfg(test)]
+fn drawn(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
+    let mut screen =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    screen.draw(draw).unwrap();
+    screen.backend().to_string()
 }
 
 /// Twyn's version, quietly at the right end of a centered hint line. Left out when the line
@@ -1485,6 +1516,9 @@ fn debug(f: &mut Frame, area: Rect, app: &App) {
 fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: bool) {
     let rows = app.model_rows();
     let col = centered(area, 96);
+    // As wide as the longest name, leaving room for the other columns.
+    let longest = rows.iter().map(|r| r.label.width() + 1).max().unwrap_or(0);
+    let name_w = longest.min(col.width.saturating_sub(51) as usize).max(16);
     let mut l: Vec<Line> = vec![
         Line::from(vec![
             " ◈ ".fg(th().accent).bold(),
@@ -1503,7 +1537,7 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
         Line::default(),
         Line::from(
             format!(
-                "  {:<16}{:>9}  {:<12}{}",
+                "  {:<name_w$}{:>9}  {:<12}{}",
                 "model", "size", "task skill", "on this computer"
             )
             .fg(th().dim),
@@ -1514,7 +1548,11 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             "  No local models. Turn off Lockdown in Settings to download one.".fg(th().warn),
         ));
     }
-    for (n, r) in rows.iter().enumerate() {
+    // Room for the models between the lines above, the progress line and the hints. The list
+    // moves up once the selected model is past its end.
+    let room = (area.height as usize).saturating_sub(l.len() + 3).max(1);
+    let first = (selected + 1).saturating_sub(room);
+    for (n, r) in rows.iter().enumerate().skip(first).take(room) {
         let on = n == selected;
         let skill = match r.score {
             Some(s) => {
@@ -1572,7 +1610,7 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             } else {
                 "  ".into()
             },
-            format!("{:<16}", fit(&r.label, 15))
+            format!("{:<name_w$}", fit(&r.label, name_w - 1))
                 .fg(if on { th().accent } else { th().text })
                 .bold(),
             format!("{:>7.1} GB  ", r.bytes as f64 / GB).fg(th().dim),
@@ -1631,6 +1669,34 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             ..area
         },
     );
+}
+
+#[test]
+fn model_names_are_whole() {
+    let app = crate::test_app();
+    let shown = drawn(80, 40, |f| models(f, f.area(), &app, 0, false));
+    for m in crate::models::catalog() {
+        assert!(shown.contains(&format!(" {} ", m.label)), "{shown}");
+    }
+}
+
+#[test]
+fn models_fit_a_small_window() {
+    let mut app = crate::test_app();
+    app.note = "One download at a time".into();
+    app.models = vec![crate::models::Installed {
+        name: "my-own-model".into(),
+        bytes: 1,
+        files: vec![],
+        path: "my-own-model.gguf".into(),
+    }];
+    let last = app.model_rows().len() - 1;
+    for selected in [0, last] {
+        let shown = drawn(80, 24, |f| models(f, f.area(), &app, selected, false));
+        assert!(shown.contains("› "), "{shown}");
+        assert!(shown.contains(&app.note), "{shown}");
+        assert_eq!(shown.contains("my-own-model"), selected == last, "{shown}");
+    }
 }
 
 /// A spinning globe made of braille dots: continents drift past as it turns.

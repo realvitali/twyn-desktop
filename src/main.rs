@@ -1651,12 +1651,8 @@ fn onboard_key(app: &mut App, http: &reqwest::Client, key: K) -> Result<()> {
             }
             app.status.clear();
         }
-        onboard::Action::Named => {
-            if app.ready() {
-                app.finish_onboarding()?;
-            }
-        }
-        onboard::Action::Retry => {
+        onboard::Action::Named if app.ready() => app.finish_onboarding()?,
+        onboard::Action::Named | onboard::Action::Retry => {
             if app.setup.is_none() && !app.ready() {
                 app.status.clear();
                 app.ensure_engine(http);
@@ -1666,6 +1662,20 @@ fn onboard_key(app: &mut App, http: &reqwest::Client, key: K) -> Result<()> {
         onboard::Action::Manual => app.open_models(None),
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn enter_tries_setup_again_with_or_without_a_name() {
+    for name in ["", "Ada"] {
+        let mut app = test_app();
+        let mut ob = onboard::Onboard::new(&app.hw);
+        ob.stage = onboard::Stage::Name;
+        ob.name = name.into();
+        app.onboard = Some(ob);
+        app.status = "No internet connection".into();
+        onboard_key(&mut app, &reqwest::Client::new(), K::Enter).unwrap();
+        assert!(app.setup.is_some(), "with the name {name:?}");
+    }
 }
 
 /// Erase everything Twyn keeps (and only that), then start over as a brand-new user.
@@ -1771,7 +1781,12 @@ fn models_key(
                 return Ok(());
             }
             K::Enter => {
+                let warning = format!(
+                    "{} may be too big here. Enter again to use it anyway",
+                    row.label
+                );
                 match row.catalog.clone() {
+                    Some(_) if !row.fits && app.note != warning => app.note = warning,
                     Some(m) => {
                         if app.model != m.id
                             && let Some(s) = app.setup.take()
@@ -1860,6 +1875,32 @@ fn models_key(
         confirm_delete: next.1,
     };
     Ok(())
+}
+
+#[tokio::test]
+async fn setup_warns_before_a_model_that_is_too_big() {
+    let mut app = test_app();
+    app.onboard = Some(onboard::Onboard::new(&app.hw));
+    app.hw.ram_gb = 4.0;
+    app.hw.gpu = None;
+    let rows = app.model_rows();
+    let selected = rows.iter().position(|r| !r.fits).unwrap();
+    // Already loading, so that nothing here starts a real download.
+    app.model = rows[selected].id.clone();
+    app.setup = Some(Setup {
+        stage: String::new(),
+        model: String::new(),
+        percent: None,
+        progress: mpsc::unbounded_channel().1,
+        task: tokio::spawn(std::future::pending()),
+    });
+    app.open_models(None);
+    let http = reqwest::Client::new();
+    models_key(&mut app, &http, K::Enter, selected, None, false).unwrap();
+    assert!(app.note.contains("too big"), "{}", app.note);
+    assert!(matches!(app.screen, Screen::Models { .. }));
+    models_key(&mut app, &http, K::Enter, selected, None, false).unwrap();
+    assert!(matches!(app.screen, Screen::Onboard));
 }
 
 fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize) -> Result<()> {

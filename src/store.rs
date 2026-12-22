@@ -751,6 +751,7 @@ pub fn prepared(db: &Connection, p: &engine::Prepared) -> Result<()> {
     set(db, "model", &s.model)?;
     if let Some(tps) = p.prompt_tps {
         set(db, "prompt_tps", &format!("{tps:.1}"))?;
+        set(db, &format!("prefill:{}", s.model), &format!("{tps:.1}"))?;
     }
     if let Some(secs) = p.woke_in {
         set(db, &format!("wake:{}", s.model), &format!("{secs:.1}"))?;

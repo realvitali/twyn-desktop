@@ -19,7 +19,7 @@ pub fn set_active(model: &str) {
     }
 }
 
-fn active() -> String {
+pub(crate) fn active() -> String {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

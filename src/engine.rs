@@ -320,7 +320,7 @@ const CONTEXT_STEPS: [u32; 7] = [4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 
 pub fn context_size(hw: &Hardware, model_path: &Path, model_bytes: u64, quantized: bool) -> u32 {
     let need = crate::models::needed_gb(model_bytes);
     let gpu = hw.gpu_memory_gb();
-    let budget = hw.model_budget_gb();
+    let budget = hw.model_budget_gb().min(hw.available_for_model());
     // Same placement rules as the speed estimate: on the GPU if it fits, else spilling into
     // at most half the RAM next to a GPU, else system memory.
     let spare = if hw.unified() {
@@ -345,6 +345,9 @@ pub fn context_size(hw: &Hardware, model_path: &Path, model_bytes: u64, quantize
     let most = shape
         .map_or(32_768, |s| s.max_context)
         .min(*CONTEXT_STEPS.last().unwrap() as u64);
+    // Avoid allocating a huge KV cache just because the weights are small.
+    // Large chat histories are particularly expensive to prefill on a CPU.
+    let most = if gpu == 0.0 { most.min(8192) } else { most };
     let fits = (room / per_token) as u64;
     CONTEXT_STEPS
         .iter()
@@ -472,7 +475,25 @@ impl Server {
             .port();
         // Every part of a split model: its first part alone can be almost empty.
         let size = crate::models::size_on_disk(model_path);
-        let context = context_size(hw, model_path, size, quantized);
+        let mut current = hw.clone();
+        let mut sys = sysinfo::System::new();
+        sys.refresh_memory();
+        current.available_gb = Some(sys.available_memory() as f64 / crate::hardware::GB);
+        if !gpu {
+            current.gpu = None;
+        }
+        let size = size.saturating_add(
+            draft
+                .and_then(|d| d.path.metadata().ok())
+                .map_or(0, |m| m.len()),
+        );
+        if !gpu || current.unified() {
+            anyhow::ensure!(
+                crate::models::needed_gb(size) <= current.available_for_model(),
+                "There isn’t enough free memory to start this model safely. Close other apps or choose a smaller model."
+            );
+        }
+        let context = context_size(&current, model_path, size, quantized);
         let mut raw = [0u8; 16];
         getrandom::fill(&mut raw).map_err(|e| anyhow::anyhow!("{e}"))?;
         let key: String = raw.iter().map(|b| format!("{b:02x}")).collect();

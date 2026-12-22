@@ -81,3 +81,6 @@
 2026-12-22 14:22 | Twyn (desktop, local) | Kept local Worldpapers available, simplified recovery to Wake Twyn, moved technical options into Models and restored composer focus after reconnecting.
 2026-12-22 14:22 | Twyn (tests, local) | Extended native keyboard, provider, desktop and terminal checks for waking, local inference and cloud metadata; documented Lockdown limits.
 2026-12-22 14:23 | Twyn (desktop, local) | Return to sleep and retry when a connected server no longer verifies the selected model as local.
+2026-12-22 14:35 | Twyn (models, local) | Used free memory, conservative CPU throughput, GPU headroom and observed timings for recommendations; capped CPU context and checked available memory at launch.
+2026-12-22 14:35 | Twyn (agent, local) | Shortened tiny-model instructions and bounded tool decisions, rejecting batches before dispatch and ending tool use after changes.
+2026-12-22 14:35 | Twyn (tests, local) | Covered slow hardware, unavailable recommendations, measured overrides and tiny batches; fixed Windows line endings in the toast regression.

@@ -319,14 +319,14 @@ struct ModelRow {
 #[tauri::command]
 fn model_list(t: State<'_, Arc<Twyn>>) -> Vec<ModelRow> {
     let budget = t.hw.model_budget_gb();
-    let best = models::recommend(&t.hw).id;
+    let best = models::recommended_id(&t.hw, &t.db());
     let installed = models::installed();
     let current = t.model();
     let mut rows: Vec<ModelRow> = models::catalog()
         .into_iter()
         .map(|m| ModelRow {
             installed: installed.iter().any(|i| i.name == m.id),
-            fits: models::needed_gb(m.bytes) <= budget,
+            fits: models::needed_gb(m.total_bytes()) <= budget,
             recommended: m.id == best,
             current: m.id == current,
             label: format!("{} · {}", m.title, m.label),

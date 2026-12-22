@@ -72,6 +72,9 @@ listen("ready", ({ payload }) => {
   if (state.page === "models") renderModels();
   if (state.running) act("thinking", "thinking…");
 });
+listen("slow_warmup", () => {
+  toast("This model was slow to start answering. Try a smaller one in Models for faster replies.", 9000);
+});
 listen("setup_error", ({ payload }) => {
   state.engine = { status: "error", stage: "", percent: null, error: payload.message || payload, review: payload.review, attempted:state.engine.attempted };
   showEngine();
@@ -237,7 +240,7 @@ async function runIntro() {
   await sleep(500);
   for (const li of plain.children) { li.classList.add("on"); await sleep(1100); }
   $("#machine .tier").textContent = d.tier || "";
-  $("#machine .found").textContent = `Twyn found ${d.choices.length} twyns that fit. Choose yours.`;
+  $("#machine .found").textContent = d.choices.length ? "Here are your model options." : "Twyn couldn’t find a model likely to answer quickly.";
   $("#machine .verdict").classList.add("on");
   await new Promise((resolve) => { $("#to-choose").onclick = resolve; intro.skip = resolve; });
   intro.skip = null;
@@ -262,10 +265,16 @@ function showChoices() {
   intro.stops = [];
   const cards = $("#choose .cards");
   cards.replaceChildren();
+  $("#pick").hidden = !d.choices.length;
+  if (!d.choices.length) {
+    cards.append(h("p",{class:"dim"},"No model met the speed and memory checks. Close other apps and reopen Twyn, or choose a model manually. Replies may be slow."));
+    $("#manual").textContent = "Browse all models";
+    return;
+  }
   intro.pick = Math.max(0, d.choices.findIndex((c) => c.id === d.recommended));
   d.choices.forEach((c, i) => {
     const canvas = h("canvas");
-    const card = h("div", { class: "card-choice", tabindex: 0, style: `--c:${c.color || "#cfd6dd"}`, onkeydown: (e) => e.key === "Enter" && select(i), onclick: () => select(i), ondblclick: choose },
+    const card = h("div", { class: "card-choice", tabindex: 0, style: `--c:${c.color || "#cfd6dd"}`, onkeydown: (e) => e.key === "Enter" && select(i), onclick: () => select(i), ondblclick: () => choose(c) },
       canvas,
       c.id === d.recommended ? h("span", { class: "badge" }, "recommended for this computer") : null,
       h("p", { class: "title" }, c.title || c.label),
@@ -297,6 +306,7 @@ function select(i) {
 document.addEventListener("keydown", (e) => {
   if (!$("#choose").classList.contains("on") || document.querySelector(".modal:not([hidden]), dialog[open]")) return;
   const n = intro.data.choices.length;
+  if (!n) return;
   if (e.key === "ArrowRight") select((intro.pick + 1) % n);
   if (e.key === "ArrowLeft") select((intro.pick + n - 1) % n);
   if (e.key === "Enter" && !e.target.closest("button")) choose();

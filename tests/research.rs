@@ -44,6 +44,15 @@ async fn research_requests() {
                     } else {
                         let delta = if request.contains("Answer my original request naturally") {
                             json!({"content":"Here are the instructions."})
+                        } else if request.contains("tiny-batch") {
+                            if request.contains("No calls from that batch ran") {
+                                json!({"content":"Which file do you mean?"})
+                            } else {
+                                json!({"tool_calls":[
+                                    {"index":0,"id":"a","function":{"name":"run_command","arguments":"{\"command\":\"fixture-only\"}"}},
+                                    {"index":1,"id":"b","function":{"name":"run_command","arguments":"{\"command\":\"other-fixture\"}"}}
+                                ]})
+                            }
                         } else if request.contains("compound") {
                             assert!(request.contains("\"name\":\"run_command\""));
                             json!({"content":"Which GPU and RAM details would you like?"})
@@ -156,6 +165,9 @@ async fn research_requests() {
     let db = twyn::store::open().unwrap();
     abilities::set(&db, "fetch_url", abilities::Mode::Ask).unwrap();
     twyn::research::save(&db, Depth::Quick).unwrap();
+    let (answer, asks, starts) = fixture("Find my file tiny-batch intent-fixture").await;
+    assert_eq!((asks, starts), (0, 0));
+    assert_eq!(answer, "Which file do you mean?");
     for question in [
         "How can I check my RAM?",
         "Show me how to check my GPU",
@@ -243,7 +255,12 @@ async fn fixture(question: &str) -> (String, usize, usize) {
     let endpoint = local::Endpoint {
         url: std::env::var("TWYN_SEARXNG").unwrap(),
         key: String::new(),
-        model: "test".into(),
+        model: if question.contains("tiny-batch") {
+            "qwen3-1.7b"
+        } else {
+            "test"
+        }
+        .into(),
         context: 8192,
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

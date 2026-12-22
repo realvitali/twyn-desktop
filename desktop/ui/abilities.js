@@ -110,7 +110,7 @@ async function checkCapacity(model) {
   if(info.pause)options.push(["Pause TabbyAPI…","pause"]);
   options.push(["Choose another model","models"]);
   if(!info.blocked)options.push(["Continue with less speed","continue"]);
-  const pick=await choices("Make room for your twyn",info.message,options);
+  const pick=await choices(info.slow?"This model may be slow":"Make room for your twyn",info.message,options);
   if(pick==="served")return {...info.served,installed:true};
   if(pick==="continue")return model;
   if(pick==="models") {

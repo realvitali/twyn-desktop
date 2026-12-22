@@ -5,6 +5,8 @@ pub const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 #[derive(Debug, Clone, Default)]
 pub struct Hardware {
     pub ram_gb: f64,
+    /// Reclaimable memory at the scan, before loading the model.
+    pub available_gb: Option<f64>,
     pub cores: usize,
     /// Physical cores, for people (`cores` counts threads, for the engine).
     pub physical_cores: usize,
@@ -41,6 +43,7 @@ impl Hardware {
             physical_cores: sysinfo::System::physical_core_count().unwrap_or(cores),
             cpu,
             ram_gb: sys.total_memory() as f64 / GB,
+            available_gb: Some(sys.available_memory() as f64 / GB),
             cores,
             avx2: avx2(),
             gpu: gpu(),
@@ -110,10 +113,20 @@ impl Hardware {
             .map_or(0.0, |v| v - 0.5)
     }
 
-    /// Rough memory speed in GB/s, which is what limits how fast a model writes: each word
-    /// reads the model's active weights once. Conservative, to never over-promise.
+    /// Conservative effective throughput for quantized CPU decoding. These are
+    /// planning assumptions, not measured DRAM bandwidth or prompt ingest rates.
     pub fn cpu_bandwidth(&self) -> f64 {
-        if self.avx2 { 30.0 } else { 12.0 }
+        match (self.avx2, self.physical_cores.min(self.cores)) {
+            (_, 0..=1) => 5.0,
+            (false, _) | (_, 2) => 9.0,
+            (_, 3..=4) => 12.0,
+            _ => 16.0,
+        }
+    }
+
+    pub fn available_for_model(&self) -> f64 {
+        let reserve = (self.ram_gb * 0.1).clamp(0.75, 3.0);
+        (self.available_gb.unwrap_or(self.ram_gb) - reserve).max(0.0)
     }
 
     pub fn gpu_bandwidth(&self) -> f64 {
@@ -149,7 +162,7 @@ impl Hardware {
         } else if ram <= 12.0 {
             format!("You have {ram:.0} GB of memory, enough for a capable small twyn.")
         } else {
-            format!("You have {ram:.0} GB of memory. Roomy, so bigger twyns fit easily.")
+            format!("You have {ram:.0} GB of memory. Twyn also checks how much is free and how fast replies may be.")
         });
         out.push(match self.gpu.as_ref().and_then(|g| g.vram_gb.map(|v| (g, v))) {
             Some((g, v)) if v >= 2.0 => format!(

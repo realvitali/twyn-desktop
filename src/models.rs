@@ -69,6 +69,22 @@ pub struct Part {
 }
 
 impl CatalogModel {
+    /// On a dedicated card don't depend on a favorable split of active
+    /// layers between RAM and VRAM. A CPU-sized model can still qualify.
+    pub fn responsive(&self, hw: &Hardware) -> bool {
+        let gpu = hw.gpu_memory_gb();
+        if !hw.unified() && gpu > 0. && needed_gb(self.total_bytes()) > gpu * 0.85 {
+            let mut cpu = hw.clone();
+            cpu.gpu = None;
+            return estimate(&cpu, self).is_some_and(|s| s >= MIN_SPEED);
+        }
+        estimate(hw, self).is_some_and(|s| s >= MIN_SPEED)
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.bytes
+            .saturating_add(self.draft.as_ref().map_or(0, |d| d.bytes))
+    }
     /// Every file to download, in order. The first one is what the engine opens.
     pub fn parts(&self) -> Vec<Part> {
         if self.parts.is_empty() {
@@ -389,21 +405,21 @@ pub fn needed_gb(bytes: u64) -> f64 {
     bytes as f64 / GB * 1.05 + 0.45
 }
 
-/// Words per second this model should write on this machine, or None if it doesn't fit
+/// Estimated tokens per second on this machine, or None if it doesn't fit
 /// comfortably. Each word reads the model's active weights once, so speed is memory speed
 /// over active size; a model too big for the GPU runs partly from slower system memory.
 /// "Comfortably" leaves room for the user's own programs: a model may take at most half the
 /// RAM next to a GPU, and most but not all of it on a computer without one.
 pub fn estimate(hw: &Hardware, m: &CatalogModel) -> Option<f64> {
-    let need = needed_gb(m.bytes);
+    let need = needed_gb(m.total_bytes());
     let active = m.bytes as f64 / GB * m.active_share();
-    let budget = hw.model_budget_gb();
+    let budget = hw.model_budget_gb().min(hw.available_for_model());
     let gpu = hw.gpu_memory_gb();
     if hw.unified() {
         return (need <= budget * 0.85).then(|| hw.gpu_bandwidth() * 0.6 / active);
     }
     if gpu > 0.0 {
-        if need > gpu + budget * 0.5 {
+        if budget < 1.0 || need > gpu + budget * 0.5 {
             return None;
         }
         let on_gpu = (gpu / need).min(1.0);
@@ -444,7 +460,7 @@ fn ranked(hw: &Hardware) -> Vec<(f64, CatalogModel)> {
     let mut list: Vec<(f64, CatalogModel)> = catalog()
         .into_iter()
         .filter(|m| m.tool_score.is_none_or(|t| t >= 0.75))
-        .filter(|m| estimate(hw, m).is_some_and(|s| s >= MIN_SPEED))
+        .filter(|m| m.responsive(hw))
         .filter_map(|m| score(hw, &m).map(|s| (s, m)))
         .collect();
     list.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -472,37 +488,36 @@ fn ranked(hw: &Hardware) -> Vec<(f64, CatalogModel)> {
     keep
 }
 
-/// The best model for this machine. Always returns one: when nothing is quick enough, the
-/// fastest that fits; when nothing fits, the smallest.
-pub fn recommend(hw: &Hardware) -> CatalogModel {
-    if let Some((_, m)) = ranked(hw).into_iter().next() {
-        return m;
-    }
-    let all = catalog();
-    all.iter()
-        .filter(|m| m.tool_score.is_none_or(|t| t >= 0.75))
-        .filter_map(|m| estimate(hw, m).map(|s| (s, m)))
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, m)| m.clone())
-        .unwrap_or_else(|| {
-            all.iter()
-                .min_by_key(|m| m.bytes)
-                .cloned()
-                .expect("catalog isn't empty")
+/// Never label a slow or oversized fallback as recommended.
+pub fn recommend(hw: &Hardware) -> Option<CatalogModel> {
+    ranked(hw).into_iter().next().map(|(_, m)| m)
+}
+
+/// A previous local measurement can veto an optimistic hardware estimate.
+/// Zero means the engine did not supply timing data.
+pub fn slow(prompt: f64, generation: f64) -> bool {
+    (prompt > 0. && prompt < 40.) || (generation > 0. && generation < MIN_SPEED)
+}
+
+pub fn recommended_id(hw: &Hardware, db: &rusqlite::Connection) -> String {
+    ranked(hw)
+        .into_iter()
+        .map(|(_, m)| m.id)
+        .find(|id| {
+            let prompt = crate::store::get(db, &format!("prefill:{id}"))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_default();
+            let bench = crate::store::get(db, &format!("bench:{id}"))
+                .and_then(|s| serde_json::from_str::<crate::checks::Bench>(&s).ok());
+            !slow(prompt, 0.) && !bench.is_some_and(|b| slow(b.prompt_tps, b.gen_tps))
         })
+        .unwrap_or_default()
 }
 
 /// Up to three models for a new user to pick from, smallest first. The recommended one is
 /// always among them.
 pub fn choices(hw: &Hardware) -> Vec<CatalogModel> {
-    let best = recommend(hw);
-    let mut pick: Vec<CatalogModel> = ranked(hw)
-        .into_iter()
-        .map(|(_, m)| m)
-        .filter(|m| m.id != best.id)
-        .take(2)
-        .collect();
-    pick.push(best);
+    let mut pick: Vec<CatalogModel> = ranked(hw).into_iter().map(|(_, m)| m).take(3).collect();
     pick.sort_by_key(|m| m.bytes);
     pick
 }
@@ -539,6 +554,7 @@ mod tests {
     fn hw(ram: f64, vram: Option<f64>) -> Hardware {
         Hardware {
             ram_gb: ram,
+            available_gb: None,
             cores: 2,
             physical_cores: 2,
             avx2: false,
@@ -566,7 +582,7 @@ mod tests {
 
     #[test]
     fn potato_gets_a_model_that_fits() {
-        let m = recommend(&hw(4.0, None));
+        let m = recommend(&hw(4.0, None)).unwrap();
         assert!(
             needed_gb(m.bytes) <= hw(4.0, None).model_budget_gb(),
             "{m:?}"
@@ -574,17 +590,67 @@ mod tests {
     }
 
     #[test]
-    fn tiny_machine_still_gets_the_smallest() {
-        let smallest = catalog().into_iter().min_by_key(|m| m.bytes).unwrap();
-        assert_eq!(recommend(&hw(1.0, None)).id, smallest.id);
+    fn no_unsafe_fallback_when_memory_is_tight() {
+        assert!(recommend(&hw(1.0, None)).is_none());
+        let mut busy = hw(16.0, None);
+        busy.available_gb = Some(2.0);
+        assert!(choices(&busy).is_empty());
+    }
+
+    #[test]
+    fn slow_local_timings_override_an_estimate() {
+        let hw = machine(16., true, None);
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute("CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT)", [])
+            .unwrap();
+        let best = recommend(&hw).unwrap().id;
+        assert_eq!(recommended_id(&hw, &db), best);
+        crate::store::set(&db, &format!("prefill:{best}"), "12").unwrap();
+        assert_ne!(recommended_id(&hw, &db), best);
+        crate::store::set(&db, &format!("prefill:{best}"), "90").unwrap();
+        assert_eq!(recommended_id(&hw, &db), best);
+        crate::store::set(
+            &db,
+            &format!("bench:{best}"),
+            r#"{"passed":5,"total":5,"gen_tps":2.0,"prompt_tps":100.0}"#,
+        )
+        .unwrap();
+        assert_ne!(recommended_id(&hw, &db), best);
+        assert!(!slow(0., 0.));
+    }
+
+    #[test]
+    fn mainstream_cpu_prefers_responsive_models() {
+        let cpu = machine(16.0, true, None);
+        if cpu.unified() {
+            return;
+        }
+        let pick = recommend(&cpu).unwrap();
+        let gpu = machine(16., true, Some(("RTX 4060", Some(8.))));
+        assert!(
+            choices(&gpu)
+                .iter()
+                .all(|m| needed_gb(m.total_bytes()) <= gpu.gpu_memory_gb() * 0.85)
+        );
+        assert!(pick.params <= 2.0, "{}", pick.id);
+        assert!(choices(&cpu).iter().all(|m| m.params <= 2.0));
+        let four = catalog()
+            .into_iter()
+            .find(|m| m.id == "qwen3.5-4b")
+            .unwrap();
+        assert!(estimate(&cpu, &four).unwrap() < MIN_SPEED);
+        assert!(
+            estimate(&machine(16., true, Some(("RTX 4060", Some(8.)))), &four).unwrap()
+                >= MIN_SPEED
+        );
     }
 
     #[test]
     fn more_memory_never_picks_a_worse_model() {
         // Bigger machines get models at least as capable, and never one that failed Twyn's tests.
-        let small = recommend(&hw(4.0, None));
+        let small = recommend(&hw(4.0, None)).unwrap();
         for big in [hw(16.0, None), hw(8.0, Some(24.0))] {
-            let pick = recommend(&big);
+            let pick = recommend(&big).unwrap();
             assert!(pick.params >= small.params, "{}", pick.id);
             assert!(pick.tool_score.is_none_or(|t| t >= 0.75));
         }
@@ -618,13 +684,14 @@ fn onboarding_offers_only_capable_twyns() {
     };
     let ids: Vec<String> = choices(&hw).into_iter().map(|m| m.id).collect();
     assert!(!ids.contains(&"qwen3-0.6b".to_string()), "{ids:?}");
-    assert!(ids.contains(&recommend(&hw).id));
+    assert!(ids.contains(&recommend(&hw).unwrap().id));
 }
 
 #[cfg(test)]
 fn machine(ram: f64, avx2: bool, gpu: Option<(&str, Option<f64>)>) -> Hardware {
     Hardware {
         ram_gb: ram,
+        available_gb: None,
         cores: 8,
         physical_cores: 8,
         avx2,
@@ -663,7 +730,7 @@ fn offers_by_machine() {
         ),
     ];
     for (name, hw) in &machines {
-        let best = recommend(hw);
+        let best = recommend(hw).unwrap();
         let offered: Vec<String> = choices(hw)
             .iter()
             .map(|m| {

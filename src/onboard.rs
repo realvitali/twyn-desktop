@@ -141,6 +141,11 @@ impl Onboard {
                     self.since -= std::time::Duration::from_secs(30);
                 }
             }
+            Stage::Choose if self.choices.is_empty() => {
+                if matches!(key, K::Enter | K::Char('m' | 'M')) {
+                    return Action::Manual;
+                }
+            }
             Stage::Choose => match key {
                 K::Left | K::Up | K::BackTab => {
                     self.pick = (self.pick + self.choices.len() - 1) % self.choices.len().max(1)
@@ -327,7 +332,12 @@ impl Onboard {
             }
             lines.push(
                 Line::from(
-                    format!("Twyn found {n} twyns that fit. Choose yours.").fg(mix(BG, WHITE, a)),
+                    if n == 0 {
+                        "No model met the speed and memory checks."
+                    } else {
+                        "Here are your model options."
+                    }
+                    .fg(mix(BG, WHITE, a)),
                 )
                 .centered(),
             );
@@ -365,7 +375,11 @@ impl Onboard {
             // Beside the title only where there's room for both.
             if r.width < 88 { below } else { head },
         );
-        let n = self.choices.len().max(1) as u16;
+        if self.choices.is_empty() {
+            f.render_widget(Paragraph::new("No model met the speed and memory checks.\nClose other apps and restart Twyn, or press Enter to browse all models. Replies may be slow.").centered().wrap(Wrap { trim:true }), stage);
+            return;
+        }
+        let n = self.choices.len() as u16;
         let col_w = stage.width / n;
         for (i, m) in self.choices.iter().enumerate() {
             let selected = i == self.pick;

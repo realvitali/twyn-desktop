@@ -18,7 +18,7 @@ Prefer the terminal? [Windows](https://github.com/realvitali/twyn-desktop/releas
 
 ## What it does
 
-- **Runs on the computer you have.** Twyn scans your memory, processor and graphics card and suggests models that will run at a usable speed, from 4 GB laptops to workstations.
+- **Model suggestions.** Twyn estimates response speed from your processor, available memory and graphics card. It can leave the recommendation blank if no model clears the checks. Actual speed depends on your hardware, other apps and the length of the conversation.
 - **Gets things done.** Ask it to check disk space, find files, update software or look something up. Commands and file writes need your approval first.
 - **Works through longer jobs** step by step, and tells you where it stopped if it can't finish.
 - **Remembers long conversations.** It keeps as much of the chat as your hardware can hold, up to 262k tokens, and sums up older parts so earlier details aren't lost.
@@ -70,6 +70,8 @@ cd desktop && npm ci && npx tauri build
 ```
 
 The first run walks you through choosing and naming your twyn. It then downloads the AI engine (llama.cpp) and the model you picked, roughly 1 GB for small models and more for large ones. Every download is checked against a fixed SHA-256 checksum before use.
+
+Twyn aims for at least 8 generated tokens per second. In Models, a measured warm-up or benchmark below 40 prompt tokens per second, or a benchmark below 8 generated tokens per second, rules out the recommendation. These are estimates and local observations, not guarantees. You can still choose a different model manually. Tiny catalog models get shorter instructions and up to four decision rounds, requesting one tool at a time and stopping for a summary after a change.
 
 ## Using it
 

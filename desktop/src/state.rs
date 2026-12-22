@@ -323,6 +323,12 @@ impl Twyn {
                     let id = server.model.clone();
                     *hold(&me.engine) = Some(server);
                     let _ = app.emit("ready", id);
+                    if prepared
+                        .prompt_tps
+                        .is_some_and(|t| twyn::models::slow(t, 0.))
+                    {
+                        let _ = app.emit("slow_warmup", ());
+                    }
                 }
                 Err(e) => {
                     let asleep = e.is::<twyn::servers::Asleep>();

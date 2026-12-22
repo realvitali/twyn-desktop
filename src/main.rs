@@ -548,7 +548,7 @@ impl App {
 
     pub fn model_rows(&self) -> Vec<ModelRow> {
         let budget = self.hw.model_budget_gb();
-        let best = models::recommend(&self.hw).id;
+        let best = models::recommended_id(&self.hw, &self.db);
         let mut rows: Vec<ModelRow> = models::catalog()
             .into_iter()
             .map(|m| ModelRow {
@@ -557,7 +557,7 @@ impl App {
                 bytes: m.bytes,
                 score: m.tool_score,
                 installed: self.models.iter().any(|i| i.name == m.id),
-                fits: models::needed_gb(m.bytes) <= budget,
+                fits: models::needed_gb(m.total_bytes()) <= budget,
                 recommended: m.id == best,
                 catalog: Some(m),
             })
@@ -806,6 +806,9 @@ impl App {
                 self.engine = Some(prepared.server);
                 self.models = models::rank(&self.hw, &models::installed());
                 self.status.clear();
+                if prepared.prompt_tps.is_some_and(|t| models::slow(t, 0.)) {
+                    self.status = "Slow model warm-up. Try a smaller model in Models (F2).".into();
+                }
                 // A message sent during loading goes out now.
                 self.start_run(http.clone());
             }
@@ -2085,14 +2088,20 @@ async fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--hardware") {
         let hw = hardware::Hardware::detect();
-        let pick = models::recommend(&hw);
+        let Some(pick) = models::recommend(&hw) else {
+            println!(
+                "{}\nNo model recommended for responsive chat with the memory currently available.",
+                hw.summary()
+            );
+            return Ok(());
+        };
         println!(
             "{}\nModel budget: {:.1} GB\nEngine: {}\nRecommended: {} ({:.1} GB download)",
             hw.summary(),
             hw.model_budget_gb(),
             if engine::uses_gpu(&hw) { "GPU" } else { "CPU" },
             pick.label,
-            pick.bytes as f64 / hardware::GB
+            pick.total_bytes() as f64 / hardware::GB
         );
         return Ok(());
     }

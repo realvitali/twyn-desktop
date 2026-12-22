@@ -1,4 +1,4 @@
-//! Check current capacity even on restart. The hardware recommendation uses total capacity.
+//! Recheck free memory before loading, including restarts.
 use crate::{Res, Twyn, text};
 use serde_json::{Value, json};
 use std::{
@@ -31,7 +31,7 @@ pub async fn check(t: &Twyn, id: &str) -> (Option<String>, bool) {
     let bytes = models::catalog()
         .into_iter()
         .find(|m| m.id == id)
-        .map(|m| m.bytes + m.draft.map_or(0, |d| d.bytes))
+        .map(|m| m.total_bytes())
         .or_else(|| {
             models::installed()
                 .into_iter()
@@ -144,6 +144,15 @@ pub async fn capacity(t: State<'_, Arc<Twyn>>, id: String) -> Res<Value> {
         return Ok(json!({"message":null}));
     }
     let (message, blocked) = check(&t, &id).await;
+    if message.is_none()
+        && models::catalog()
+            .iter()
+            .any(|m| m.id == id && !m.responsive(&t.hw))
+    {
+        return Ok(
+            json!({"message":"Replies may be slow on this computer. A smaller model is likely to respond faster.","blocked":false,"slow":true}),
+        );
+    }
     let served = servers::found().into_iter().find(|f| f.local && f.loaded);
     let pause = message.is_some() && service("is-active", SERVER);
     Ok(

@@ -1785,13 +1785,89 @@ async fn stream_reply(
     if !reply.status().is_success() {
         let status = reply.status();
         let body = reply.text().await.unwrap_or_default();
-        let msg = serde_json::from_str::<Value>(&body)
-            .ok()
-            .and_then(|v| v["error"]["message"].as_str().map(String::from))
-            .unwrap_or(body);
+        let said = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let Some(msg) = engine_message(&said) else {
+            crate::log_error(&anyhow::anyhow!("AI engine error {status}: {body}"));
+            bail!("AI engine error {status}");
+        };
         bail!("AI engine error {status}: {msg}");
     }
     read_stream(reply, show, tx, IDLE_LIMIT).await
+}
+
+/// The sentence inside a model server's error. FastAPI servers like TabbyAPI put it in "detail".
+fn engine_message(said: &Value) -> Option<&str> {
+    [&said["error"]["message"], &said["error"], &said["detail"]]
+        .into_iter()
+        .find_map(Value::as_str)
+}
+
+#[tokio::test]
+async fn engine_errors_read_plainly() {
+    use std::io::{Read, Write};
+    let home = std::env::temp_dir().join(format!("twyn-engine-error-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    crate::engine::TEST_HOME.with(|h| *h.borrow_mut() = Some(home.clone()));
+    let page = "<!DOCTYPE HTML><h1>Error response</h1>";
+    let cases = [
+        (
+            "500 Internal Server Error",
+            page,
+            "AI engine error 500 Internal Server Error",
+        ),
+        (
+            "400 Bad Request",
+            r#"{"error":{"code":400,"message":"Too long."}}"#,
+            "AI engine error 400 Bad Request: Too long.",
+        ),
+        (
+            "503 Service Unavailable",
+            r#"{"detail":"No model is loaded."}"#,
+            "AI engine error 503 Service Unavailable: No model is loaded.",
+        ),
+        (
+            "200 OK",
+            "data: {\"error\":{\"code\":500,\"message\":\"Too long.\"}}\n\n",
+            "AI engine error: Too long.",
+        ),
+    ];
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = Endpoint {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        key: String::new(),
+        model: "test".into(),
+        context: 4096,
+    };
+    std::thread::spawn(move || {
+        for (status, body, _) in cases {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.read(&mut [0; 4096]);
+            let _ = write!(
+                socket,
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let ask = [json!({"role":"user","content":"hi"})];
+    for (_, _, shown) in cases {
+        let error = stream_reply(
+            &direct_client().unwrap(),
+            &at,
+            &ask,
+            Show::Now,
+            &tx,
+            json!([]),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(format!("{error:#}"), shown);
+    }
+    let log = std::fs::read_to_string(home.join("twyn.log")).unwrap();
+    assert!(log.contains(page), "{log}");
+    crate::engine::TEST_HOME.with(|h| *h.borrow_mut() = None);
+    let _ = std::fs::remove_dir_all(home);
 }
 
 trait ReplyReader {
@@ -1854,7 +1930,8 @@ async fn read_stream(
             let v: Value =
                 serde_json::from_str(data).context("Incomplete or malformed engine reply")?;
             if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
-                bail!("AI engine error: {e}");
+                let msg = engine_message(&v).map_or_else(|| e.to_string(), String::from);
+                bail!("AI engine error: {msg}");
             }
             if let Some(t) = v.get("timings").filter(|t| t.is_object()) {
                 tx.send(Update::Stats(t.clone()))?;

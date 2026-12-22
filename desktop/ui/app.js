@@ -450,7 +450,7 @@ async function refreshChats() {
       class: `chat-item${state.chat && c.id === state.chat.id ? " on" : ""}`,
       onclick: () => openChat(c.id),
     },
-    h("span", { class: "title" }, c.title),
+    h("button", { class: "title" }, c.title),
     h("span", { class: "when" }, ago(c.updated)),
     h("button", { class: "del", title: "Delete chat", "aria-label": "Delete chat", onclick: (e) => { e.stopPropagation(); deleteChat(c.id, c.title); } }, "×"),
   )));
@@ -1130,7 +1130,9 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.as
 
 // ── Pages: Me, Settings, Models ───────────────────────────────────────────────
 
+let beforeModels = "chat";
 async function openPage(page, category) {
+  if (page === "models" && state.page !== "models") beforeModels = state.page;
   if (page === "me") {
     $("#me-text").value = await invoke("me");
     $(".saved-note").textContent = "";
@@ -1139,6 +1141,7 @@ async function openPage(page, category) {
   if (page === "models") await renderModels();
   show(page);
 }
+$("#models-back").onclick = () => openPage(beforeModels);
 
 let meTimer = 0;
 $("#me-text").addEventListener("input", () => {
@@ -1619,7 +1622,8 @@ async function factoryReset() {
 
 function confirmDialog(title, text, yes, extra, valid = () => true) {
   return new Promise((resolve) => {
-    const done = (v) => { modal.remove(); resolve(v); };
+    const before = document.activeElement;
+    const done = (v) => { modal.remove(); before.focus(); resolve(v); };
     const yesBtn = h("button", { class: "primary", type: "submit" }, yes);
     const modal = h("div", { class: "modal" },
       h("form", { class: "card glass", onsubmit: (e) => { e.preventDefault(); if (valid()) done(true); } },
@@ -1640,6 +1644,9 @@ function toast(text, ms = 4000) {
   const t = $("#toast");
   t.replaceChildren(h("span", {}, text));
   t.hidden = false;
+  // Clear of the message box and the memory note just above it.
+  const box = $("#composer").getBoundingClientRect();
+  t.style.bottom = box.height ? `${innerHeight - box.top + 32}px` : "";
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
@@ -1702,7 +1709,9 @@ $("#close-debug").onclick = () => openDrawer("");
 $("#tab-abilities").onclick = () => openDrawer("abilities");
 $("#tab-debug").onclick = () => openDrawer("debug");
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && !e.repeat && !drawer.inert && !$(".modal:not([hidden])")) openDrawer("");
+  if (e.key !== "Escape" || e.repeat || $(".modal:not([hidden])")) return;
+  if (!drawer.inert) openDrawer("");
+  else if (state.page === "models") openPage(beforeModels);
 }, true);
 document.addEventListener("visibilitychange", watchDebug);
 

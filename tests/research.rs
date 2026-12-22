@@ -138,13 +138,13 @@ async fn research_requests() {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
-                .await
-                .unwrap()
-                .unwrap()
-                .success()
-        );
+        // This deadline covers process startup and every sequential scenario,
+        // including repeated model turns and all six depth-test searches.
+        let status = tokio::time::timeout(std::time::Duration::from_secs(60), child.wait())
+            .await
+            .expect("research fixture exceeded 60s across all scenarios")
+            .expect("wait for isolated research fixture");
+        assert!(status.success(), "research fixture exited with {status}");
         assert_eq!(
             tokio::time::timeout(std::time::Duration::from_secs(1), server)
                 .await
@@ -163,6 +163,8 @@ async fn research_requests() {
             .starts_with("twyn-research-")
     );
     let db = twyn::store::open().unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let fixture = |question: &str| run_fixture(http.clone(), question.to_owned());
     abilities::set(&db, "fetch_url", abilities::Mode::Ask).unwrap();
     twyn::research::save(&db, Depth::Quick).unwrap();
     let (answer, asks, starts) = fixture("Find my file tiny-batch intent-fixture").await;
@@ -224,14 +226,10 @@ async fn research_requests() {
             context: 8192,
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = http.clone();
         let agent = tokio::spawn(async move {
-            local::agent(
-                reqwest::Client::builder().no_proxy().build().unwrap(),
-                endpoint,
-                vec![json!({"role":"user","content":"sample"})],
-                &tx,
-            )
-            .await
+            let messages = vec![json!({"role":"user","content":"sample"})];
+            local::agent(client, endpoint, messages, &tx).await
         });
         let (mut queries, mut approvals) = (0, 0);
         while let Some(event) = rx.recv().await {
@@ -251,7 +249,7 @@ async fn research_requests() {
     }
 }
 
-async fn fixture(question: &str) -> (String, usize, usize) {
+async fn run_fixture(http: reqwest::Client, question: String) -> (String, usize, usize) {
     let endpoint = local::Endpoint {
         url: std::env::var("TWYN_SEARXNG").unwrap(),
         key: String::new(),
@@ -265,15 +263,7 @@ async fn fixture(question: &str) -> (String, usize, usize) {
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let messages = vec![json!({"role":"user","content":question})];
-    let agent = tokio::spawn(async move {
-        local::agent(
-            reqwest::Client::builder().no_proxy().build().unwrap(),
-            endpoint,
-            messages,
-            &tx,
-        )
-        .await
-    });
+    let agent = tokio::spawn(async move { local::agent(http, endpoint, messages, &tx).await });
     let (mut visible, mut asks, mut starts) = (String::new(), 0, 0);
     while let Some(event) = rx.recv().await {
         match event {

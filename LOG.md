@@ -110,3 +110,4 @@
 2026-12-22 16:40 | Twyn (tests, local) | Added continuous wake light and WebGL loss regressions and pinned native and WebKit checks to macOS 15.
 2026-12-22 16:42 | Twyn (desktop, local) | Removed native activation requests from chat and gated delayed wake focus on the active document.
 2026-12-22 16:42 | Twyn (tests, local) | Switched to another window during a streamed reply and verified it stayed active through completion.
+2026-12-22 16:52 | Twyn (desktop, local) | Styled search and settings dropdowns to retain shared corners on macOS WebKit and named unlabeled controls in journey evidence.

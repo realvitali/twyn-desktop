@@ -73,7 +73,8 @@ def journey(page, output):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         controls = page.locator("button:visible,input:visible,select:visible,textarea:visible").evaluate_all("""
           els=>els.filter(e=>e.type!=='range').map(e=>({
-            control:e.id||e.className||e.innerText, radius:getComputedStyle(e).borderTopLeftRadius
+            control:e.id||e.className||e.getAttribute('aria-label')||e.innerText||e.tagName,
+            radius:getComputedStyle(e).borderTopLeftRadius
           }))""")
         inventory[name] = controls
         (output/"controls.json").write_text(json.dumps(inventory, indent=2))

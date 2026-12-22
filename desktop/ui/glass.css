@@ -44,6 +44,12 @@ body.lite :is(button,select,.side,.glass,.model-row,.msg.user,.power,.toast,dial
 }
 body.lite :is(.side,.glass,#debug,dialog.choice) {background:#101216f5}
 #message::placeholder,.history-search input::placeholder {color:#afb9c4;opacity:1}
+/* WebKit's native menu controls override the shared corner radius on macOS. */
+body #app :is(.history-search,.row-set) select {
+  -webkit-appearance:none; appearance:none; padding-right:22px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23b1bfce' stroke-width='1.4'/%3E%3C/svg%3E");
+  background-position:right 6px center; background-repeat:no-repeat;
+}
 .chat-pin {align-self:center;color:var(--edge);display:flex;flex:none}
 .chat-pin svg {width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
 body button.pin-menu {position:fixed;z-index:30;font-size:var(--s);background:#161a20;box-shadow:var(--rim),0 6px 22px #0009}

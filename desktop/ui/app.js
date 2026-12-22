@@ -44,6 +44,7 @@ listen("asleep", ({ payload }) => {
   showEngine();
 });
 listen("ready", ({ payload }) => {
+  if (state.boot) state.boot.model = payload;
   state.engine = { status: "ready", stage: "", percent: 100, error: "", model: payload };
   showEngine();
   // A different model can mean a different body.
@@ -52,13 +53,14 @@ listen("ready", ({ payload }) => {
   if (state.running) act("thinking", "thinking…");
 });
 listen("setup_error", ({ payload }) => {
-  state.engine = { status: "error", stage: "", percent: null, error: payload };
+  state.engine = { status: "error", stage: "", percent: null, error: payload.message || payload, review: payload.review };
   showEngine();
 });
 
 let showingProblem = false;
 async function showSetupError() {
-  if (showingProblem || state.engine.status !== "error") return;
+  if (state.boot && !state.boot.model) return openPage("models");
+  if (showingProblem || !["asleep","error"].includes(state.engine.status)) return;
   showingProblem = true;
   try { await setupProblem(state.engine.error); }
   finally { showingProblem = false; }
@@ -70,14 +72,26 @@ function showEngine() {
   state.body?.engine(e);
   const status = $(".status");
   status.className = `status ${e.status}`;
-  status.disabled = e.status !== "error";
+  const missing = state.boot && !state.boot.model && !state.boot.fresh;
+  const offline = ["error","asleep"].includes(e.status);
+  const served = /^(tabbyapi|ollama|lmstudio):/.test(state.boot?.model || "");
+  status.disabled = !offline && !missing;
   status.title = e.error || "";
-  $("#model-notice").hidden = e.status !== "error";
-  $("#model-notice span").textContent = e.status === "error" ? e.error : "";
+  $("#model-notice").hidden = !offline && !missing;
+  $("#model-notice span").textContent = missing
+    ? state.boot.lockdown ? "Lockdown blocks server models. Choose an installed Twyn model or turn off Lockdown to reconnect." : "Choose a model to start chatting."
+    : e.error + (e.status === "asleep" || e.review ? " Retrying locally every few seconds." : "");
+  $("#model-details").hidden = !offline || missing;
+  $("#model-details").textContent = e.review ? "Review server…" : "Details";
+  $("#reconnect").hidden = !!missing;
+  $("#local-port").hidden = !served || state.boot?.lockdown;
+  $("#start-tabby").hidden = !state.boot?.user_services || state.boot?.lockdown || !state.boot?.model?.startsWith("tabbyapi:");
+  $("#leave-lockdown").hidden = !state.boot?.lockdown;
   $(".status-text").textContent =
+    missing ? "Choose a model" :
     e.status === "ready" ? "ready" :
     e.status === "error" ? "Model offline · Details" :
-    e.status === "asleep" ? "asleep" :
+    e.status === "asleep" ? "Model offline · Details" :
     e.status === "loading" ? `${e.stage.toLowerCase()}${e.percent != null ? ` ${e.percent}%` : "…"}` : "";
   // The body rests the way the engine really is, and its words say so.
   resting();
@@ -95,6 +109,33 @@ function showEngine() {
   $(".setup-error span", setup).textContent = e.error;
   updateWake();
 }
+
+async function reconnect(command = "retry_setup", args = {}) {
+  const btn = $("#reconnect");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "Checking…";
+  try {
+    await invoke(command, args);
+    if (!awake()) toast(command === "start_tabby" ? "Start requested. Waiting for TabbyAPI…" : "Checking the selected model…");
+  } catch (e) { toast(String(e), 8000); }
+  finally { btn.disabled = false; btn.textContent = "Reconnect"; }
+}
+
+$("#reconnect").onclick = () => reconnect();
+$("#choose-model").onclick = () => openPage("models");
+$("#leave-lockdown").onclick = () => changeLockdown(false);
+$("#start-tabby").onclick = async () => {
+  if (await confirmDialog("Start TabbyAPI?", "Start tabbyapi.service for your Linux user? It may load a model into GPU memory and listen on the addresses in its configuration. No administrator password is needed.", "Start TabbyAPI"))
+    await reconnect("start_tabby");
+};
+$("#local-port").onclick = async () => {
+  const id = state.boot.model;
+  const port = h("input", {class:"confirm-input", type:"number", min:"1024", max:"65535",
+    "aria-label":"Local server port", value:id.startsWith("tabbyapi:") ? "5001" : id.startsWith("ollama:") ? "11434" : "1234"});
+  if (await confirmDialog("Connect on this computer", `Check 127.0.0.1 for ${id}. If the loaded model matches, Twyn will use this server for chat and tool results and remember its port.`, "Connect", port, () => !!port.value && port.validity.valid))
+    await reconnect("connect_local_port", {id, port:Number(port.value)});
+};
 
 // ── First run ─────────────────────────────────────────────────────────────────
 
@@ -295,9 +336,7 @@ function applyPolicy(boot) {
   $("#lockdown-status").hidden = $("#lockdown-mark").hidden = !locked;
   $("#message").spellcheck = $("#me-text").spellcheck = !locked;
   showLook(boot);
-  if (locked && !boot.model) {
-    $(".status-text").textContent = "No model selected";
-  }
+  showEngine();
 }
 
 $("#lockdown-status").onclick = () => openPage("settings","Access");
@@ -512,11 +551,10 @@ async function openChat(id, match) {
 async function newChat() {
   if (state.running) return toast("Your twyn is still answering. Stop it first.");
   if (!(await switchChat())) return;
-  if (state.engine.status === "error" || (state.boot.lockdown && !state.boot.model)) {
+  if (["error","asleep"].includes(state.engine.status) || !state.boot.model) {
     renderChat();
     refreshChats();
     $("#message").focus();
-    if (state.engine.status !== "error") toast("Lockdown is on. Choose an installed model in Settings.", 7000);
     return;
   }
   startLive();
@@ -925,10 +963,9 @@ async function send() {
     box.value = ""; grow(); saveDraft();
     return startCompanion();
   }
-  if (state.boot.lockdown && !state.boot.model) return toast("Offline. Choose an installed Twyn model or turn off Lockdown in Settings.",7000);
-  if (state.engine.status === "error") {
+  if (!state.boot.model || ["error","asleep"].includes(state.engine.status)) {
     saveDraft();
-    toast("Your message is still here. Open Details to reconnect the model.", 5000);
+    toast(state.boot.model ? "Your message is still here. Reconnect, then send when ready." : "Choose a model first. Your message is still here.", 5000);
     return;
   }
   box.value = "";
@@ -1502,7 +1539,7 @@ async function reviewServer(url, warning) {
     if (!await confirmDialog("Allow this network server?", warning, "Allow for this session", consent, () => check.checked)) return;
     try {
       await invoke("approve_server", { url });
-      if (!$("#app").hidden && state.engine.status === "error" &&
+      if (!$("#app").hidden && ["error","asleep"].includes(state.engine.status) &&
           /^(tabbyapi|ollama|lmstudio):/i.test(state.boot.model)) await invoke("retry_setup");
     }
     catch (e) { toast(String(e), 7000); }
@@ -1528,7 +1565,7 @@ function modelRow(r, onUse) {
     r.recommended ? "recommended" : null,
     r.served_by ? "Receives chat, profile, tool and routine data" : null,
   ].filter(Boolean);
-  const action = offline ? h("button", { onclick: () => $("#retry").click() }, "Retry")
+  const action = offline ? h("button", { onclick: () => reconnect() }, "Reconnect")
     : r.current ? h("button", { disabled: true }, awake() ? "In use" : "Selected")
     : h("button", { onclick: onUse }, r.installed ? "Use" : `Download ${r.gb.toFixed(1)} GB`);
   return h("div", { class: `model-row${r.current ? " current" : ""}${r.fits ? "" : " too-big"}` },

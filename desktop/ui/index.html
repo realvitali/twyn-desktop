@@ -86,7 +86,14 @@
         <div class="messages" aria-live="polite"></div>
         <div id="model-notice" hidden>
           <span role="status"></span>
-          <button type="button" class="link">Details</button>
+          <div class="recovery-actions">
+            <button type="button" class="link" id="model-details">Details</button>
+            <button type="button" id="reconnect">Reconnect</button>
+            <button type="button" id="start-tabby" hidden>Start TabbyAPI</button>
+            <button type="button" id="local-port" hidden>Local port…</button>
+            <button type="button" id="leave-lockdown" hidden>Turn off Lockdown…</button>
+            <button type="button" id="choose-model">Models</button>
+          </div>
         </div>
         <div class="chat-dock">
           <canvas class="twyn-glass" aria-hidden="true"></canvas>

@@ -224,16 +224,58 @@ pub(crate) async fn reconnect_local(id: &str) -> Option<Found> {
         return None;
     }
     let app = app_of(id)?;
-    let url = local_alternative(&saved_for_review(app)?)?;
-    let found = confirm_local(&url, id, app).await?;
+    let saved = saved_for_review(app).and_then(|s| local_alternative(&s));
+    let mut candidates = saved.into_iter().collect::<Vec<_>>();
+    // TabbyAPI installations with a wake proxy on 5000 often use 5001
+    // for the actual model. Only check it for a selected TabbyAPI model.
+    if app == "TabbyAPI" && !candidates.iter().any(|s| s == "http://127.0.0.1:5001") {
+        candidates.push("http://127.0.0.1:5001".into());
+    }
+    for url in candidates {
+        if let Some(found) = confirm_local(&url, id, app).await {
+            return cache_local(found);
+        }
+    }
+    None
+}
+
+fn cache_local(found: Found) -> Option<Found> {
     if crate::lockdown::enabled() {
         return None;
     }
     let mut models = FOUND.lock().unwrap_or_else(|e| e.into_inner());
-    models.retain(|f| f.id != id);
+    models.retain(|f| f.id != found.id);
     models.push(found.clone());
     Some(found)
 }
+
+/// Explicit, user-entered port. Never accept a hostname, URL, or redirect.
+pub async fn check_local_port(id: &str, port: u16) -> anyhow::Result<Found> {
+    crate::lockdown::require_online()?;
+    anyhow::ensure!(
+        port >= 1024 && std::env::var_os("TWYN_OLLAMA_ONLY").is_none(),
+        "Choose a local model port from 1024 to 65535."
+    );
+    let app = app_of(id).ok_or_else(|| anyhow::anyhow!("Select a server model first."))?;
+    let url = format!("http://127.0.0.1:{port}");
+    confirm_local(&url, id, app).await.and_then(cache_local)
+        .ok_or_else(|| anyhow::anyhow!("Couldn't verify the selected model on port {port}. Check that {app} is running with that model loaded."))
+}
+
+#[derive(Debug)]
+pub struct ReviewServer(pub &'static str, pub String);
+
+impl std::fmt::Display for ReviewServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "I couldn’t find the selected model locally. If {} is your {} server, review it in Models to allow it for this session. Otherwise start the local server and try again.",
+            self.1, self.0
+        )
+    }
+}
+
+impl std::error::Error for ReviewServer {}
 
 async fn confirm_local(url: &str, id: &str, app: &'static str) -> Option<Found> {
     if !is_local(url) || app_of(id) != Some(app) {

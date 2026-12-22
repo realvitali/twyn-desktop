@@ -74,3 +74,6 @@
 2026-12-21 15:31 | Twyn (desktop, local) | Used animated 2D chat rendering in explicitly software-only Linux sessions and verified typing, streaming and draft recovery on that path.
 2026-12-22 09:30 | Twyn (model servers, local) | Tried the saved private HTTP port on loopback for a missing selected model, verified provider status and model ID, and clarified when network approval is needed.
 2026-12-22 09:30 | Twyn (tests, local) | Tested local recovery, wrong models, address restrictions and Lockdown; verified TabbyAPI recovery and restart with an isolated desktop fixture.
+2026-12-22 09:36 | Twyn (models, local) | Retried unavailable local providers, checked a selected TabbyAPI model on port 5001 and added verified custom loopback ports without expanding network trust.
+2026-12-22 09:36 | Twyn (desktop, local) | Added chat recovery controls, explicit Linux user-service startup, Lockdown guidance and offline model rows; bounded waits and preserved unsent drafts.
+2026-12-22 09:36 | Twyn (tests, local) | Covered offline recovery controls and cancellation; tested delayed TabbyAPI startup, manual sending, restart and three layouts with simulated services.

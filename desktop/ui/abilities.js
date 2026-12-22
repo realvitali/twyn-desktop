@@ -125,12 +125,12 @@ async function checkCapacity(model) {
 
 async function setupProblem(reason) {
   const info=await invoke("network_servers").catch(()=>null);
-  if(state.engine.status!=="error" || state.engine.error!==reason)return;
+  if(!["error","asleep"].includes(state.engine.status) || state.engine.error!==reason)return;
   const options=[["Choose a model","models"],["Try again","retry"]];
   if(info?.saved && info.urls.includes(info.saved) && reason.includes(info.saved))
     options.unshift(["Review saved server…","review"]);
   const pick=await choices("Your twyn couldn’t start",reason,options);
   if(pick==="review")await reviewServer(info.saved,info.warning);
   if(pick==="models")openPage("models");
-  if(pick==="retry")$("#retry").click();
+  if(pick==="retry")await reconnect();
 }

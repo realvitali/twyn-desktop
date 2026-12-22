@@ -324,13 +324,15 @@ impl Twyn {
                     *hold(&me.engine) = Some(server);
                     let _ = app.emit("ready", id);
                 }
-                // Its server is asleep and couldn't be woken: say so, and try again shortly.
-                Err(e) if e.downcast_ref::<twyn::servers::Asleep>().is_some() => {
-                    hold(&me.asleep_since).get_or_insert_with(std::time::Instant::now);
-                    let _ = app.emit("asleep", e.to_string());
-                }
                 Err(e) => {
-                    log_error(&e);
+                    let asleep = e.is::<twyn::servers::Asleep>();
+                    let retry = asleep || e.is::<twyn::servers::ReviewServer>();
+                    if retry {
+                        *hold(&me.asleep_since) = Some(std::time::Instant::now());
+                    } else {
+                        *hold(&me.asleep_since) = None;
+                        log_error(&e);
+                    }
                     if let Some((chat, turn, task)) = hold(&me.run).take() {
                         task.abort();
                         let _ = app.emit(
@@ -338,7 +340,14 @@ impl Twyn {
                             json!({"chat":chat,"turn":turn,"event":RunEvent::Failed{message:e.to_string()}}),
                         );
                     }
-                    let _ = app.emit("setup_error", format!("{e:#}"));
+                    if asleep {
+                        let _ = app.emit("asleep", e.to_string());
+                    } else {
+                        let _ = app.emit(
+                            "setup_error",
+                            json!({"message":format!("{e:#}"), "review":retry}),
+                        );
+                    }
                 }
             }
         });
@@ -388,7 +397,7 @@ impl Twyn {
                 me.sync_lockdown(&app);
                 let died = hold(&me.engine).as_mut().is_some_and(|e| !e.alive());
                 // An asleep server is knocked on again every few seconds until it answers.
-                let retry = hold(&me.asleep_since).is_some_and(|t| t.elapsed().as_secs() % 6 == 0);
+                let retry = hold(&me.asleep_since).is_some_and(|t| t.elapsed().as_secs() >= 6);
                 if retry && !me.setting_up() && !me.ready() {
                     me.ensure_engine(&app);
                 }
@@ -547,9 +556,13 @@ impl Twyn {
         if ready.borrow().is_none() {
             emit(RunEvent::Waiting);
         }
-        let at = ready
-            .wait_for(Option::is_some)
-            .await
+        let waiting = ready.wait_for(Option::is_some);
+        let at = if twyn::servers::app_of(&self.model()).is_some() {
+            tokio::time::timeout(Duration::from_secs(45), waiting).await
+                .context("The model is still offline. Your message wasn't sent. Reconnect and try again.")?
+        } else {
+            waiting.await
+        }
             .context("Twyn is closing")?
             .clone()
             .unwrap();

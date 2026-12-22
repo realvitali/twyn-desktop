@@ -59,6 +59,37 @@ async function startup() {
   assert.equal(nodes["#message"].value,"typing while loading");
 }
 startup().catch(e=>{console.error(e);process.exitCode=1;});
+async function recovery() {
+  const nodes = {}, calls = [];
+  const state = {boot:{model:"tabbyapi:fixture",user_services:true,lockdown:false},engine:{status:"asleep",error:"Not answering"}};
+  const $ = name => name === "#naming .setup" || name === "#live .waking" ? null : (nodes[name] ??= {});
+  const ui = {state,$,resting(){},toast(){},awake:()=>false,invoke:async cmd=>calls.push(cmd),
+    confirmDialog:async()=>false,changeLockdown:()=>calls.push("lockdown"),openPage:()=>calls.push("models")};
+  vm.runInNewContext(app.slice(app.indexOf("function showEngine()"),app.indexOf("// ── First run")),ui);
+  ui.showEngine();
+  assert.equal($("#model-notice").hidden,false);
+  assert.equal($("#reconnect").hidden,false);
+  assert.equal($("#start-tabby").hidden,false);
+  await $("#start-tabby").onclick();
+  assert.deepEqual(calls,[],"decline must not start a service");
+  await $("#reconnect").onclick();
+  assert.deepEqual(calls,["retry_setup"]);
+  state.engine = {status:"error",error:"Review address",review:true};
+  ui.showEngine();
+  assert.equal($("#model-details").textContent,"Review server…");
+  state.engine = {status:"ready",error:""};
+  ui.showEngine();
+  assert.equal($("#model-notice").hidden,true);
+  state.boot = {model:"",lockdown:true,user_services:true};
+  state.engine = {status:"idle",error:""};
+  ui.showEngine();
+  assert.equal($("#model-notice").hidden,false);
+  assert.equal($("#leave-lockdown").hidden,false);
+  assert.equal($("#start-tabby").hidden,true);
+  assert.equal($("#local-port").hidden,true);
+  assert.equal($("#reconnect").hidden,true);
+}
+recovery().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);
 for (const mode of ["auto","unsafe"]) for (const verb of ["Ran","Starting"]) {
   const label = `${verb} without asking (${mode} mode): Run: df`;

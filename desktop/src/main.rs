@@ -48,6 +48,7 @@ struct Boot {
     /// A computer without a graphics card for AI and little memory: lighter visuals suit it.
     modest: bool,
     software_rendering: bool,
+    user_services: bool,
 }
 
 #[derive(Serialize)]
@@ -131,6 +132,7 @@ async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) ->
         permission_mode: twyn::tools::permission_mode(),
         modest: !twyn::engine::uses_gpu(&t.hw) && t.hw.ram_gb <= 8.0,
         software_rendering: composer::software_rendering(),
+        user_services: cfg!(target_os = "linux"),
     })
 }
 
@@ -229,8 +231,41 @@ fn cancel_setup(t: State<'_, Arc<Twyn>>) {
 }
 
 #[tauri::command]
-fn retry_setup(app: AppHandle, t: State<'_, Arc<Twyn>>) {
+fn retry_setup(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) -> Res<()> {
+    lock.require_active()?;
+    if t.model().is_empty() || !lockdown::model_allowed(&t.model()) {
+        return Err("Choose an available model in Models first.".into());
+    }
     t.ensure_engine(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn connect_local_port(
+    app: AppHandle,
+    t: State<'_, Arc<Twyn>>,
+    lock: State<'_, Lock>,
+    id: String,
+    port: u16,
+) -> Res<()> {
+    lock.require_active()?;
+    if t.model() != id || t.ready() {
+        return Err("The selected model changed or is already connected.".into());
+    }
+    let found = servers::check_local_port(&id, port).await.map_err(text)?;
+    lockdown::require_online().map_err(text)?;
+    if t.model() != id || t.ready() {
+        return Err("The selected model changed or is already connected.".into());
+    }
+    let mut known = store::known_servers(&t.db());
+    known.retain(|(url, _)| url != &found.url);
+    known.insert(0, (found.url, found.app.to_string()));
+    known.truncate(8);
+    servers::remember(known);
+    // Only store a new address on disk after normal preparation succeeds.
+    t.cancel_setup();
+    t.ensure_engine(&app);
+    Ok(())
 }
 
 /// The twyn is named: save who it is and finish the first run.
@@ -314,9 +349,24 @@ fn model_list(t: State<'_, Arc<Twyn>>) -> Vec<ModelRow> {
             installed: true,
             fits: true,
             recommended: false,
-            current: f.id == current && t.ready(),
+            current: f.id == current,
             served_by: Some(f.app),
             id: f.id,
+        });
+    }
+    if let Some(provider) = servers::app_of(&current)
+        && !rows.iter().any(|r| r.current)
+    {
+        rows.push(ModelRow {
+            label: format!("{} · {provider}", current.split_once(':').unwrap().1),
+            tier: String::new(),
+            gb: 0.,
+            installed: true,
+            fits: true,
+            recommended: false,
+            current: true,
+            served_by: Some(provider),
+            id: current.clone(),
         });
     }
     for m in installed {
@@ -847,6 +897,7 @@ fn main() {
             change_skill,
             resources::capacity,
             resources::pause_tabby,
+            resources::start_tabby,
             boot,
             intro,
             use_model,
@@ -854,6 +905,7 @@ fn main() {
             approve_server,
             cancel_setup,
             retry_setup,
+            connect_local_port,
             finish_intro,
             dismiss_tour,
             rename,

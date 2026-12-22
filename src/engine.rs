@@ -792,9 +792,7 @@ async fn wake(
         }
     }
     if let Some(url) = crate::servers::saved_for_review(app) {
-        anyhow::bail!(
-            "I couldn’t find the selected model locally. If {url} is your {app} server, review it in Models to allow it for this session. Otherwise start the local server and try again."
-        );
+        return Err(crate::servers::ReviewServer(app, url).into());
     }
     Err(crate::servers::Asleep(app).into())
 }

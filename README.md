@@ -76,6 +76,7 @@ The first run walks you through choosing and naming your twyn. It then downloads
 Type a message and press Enter.
 
 - **Desktop app:** Ctrl+N starts a new chat, Ctrl+B shows or hides the chat list, Ctrl+D opens the debug drawer. Settings → Sound & display includes a Test button beside Performance mode. Settings → Access controls permissions and Lockdown.
+- **Offline model:** Keep typing while your model server starts. Twyn retries a sleeping server and checks for the selected TabbyAPI model on local port 5001 as well as the usual 5000. Use **Reconnect**, **Local port…** or **Models** above chat. A custom port must report the selected model as loaded. On Linux, **Start TabbyAPI** requests confirmation before starting an existing `tabbyapi.service` for your user. Lockdown blocks external model servers, including loopback; choose an installed Twyn model or explicitly turn off Lockdown.
 - **Integrations:** In desktop Settings → Integrations, place Twyn on a scanned Worldpapers desktop on Linux with Cinnamon. Return there to disconnect it. The twyn.chat and DeCloud entries are previews only.
 - **Terminal app:** **F1** shows the keyboard shortcuts. In a chat, `/home`, `/settings`, `/me`, `/models` and `/new` jump around, and Esc goes back.
 

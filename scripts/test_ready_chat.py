@@ -19,7 +19,15 @@ def exercise():
         return p
 
     try:
-        start("openbox", "--sm-disable")
+        wm = start("openbox", "--sm-disable")
+        # Wait for the private window manager before mapping the fixture.
+        # Otherwise Openbox can reparent it during the first visibility check.
+        deadline = time.monotonic() + 12
+        while "window id #" not in subprocess.check_output(
+                ["xprop", "-root", "_NET_SUPPORTING_WM_CHECK"], text=True, timeout=3):
+            if wm.poll() is not None or time.monotonic() >= deadline:
+                raise TimeoutError(f"Openbox did not start; status: {wm.poll()}")
+            time.sleep(.05)
         app = start("target/debug/examples/ready_chat", stdout=subprocess.PIPE)
         def receive(message, timeout=12):
             if not select.select([app.stdout], [], [], timeout)[0]:
@@ -32,9 +40,9 @@ def exercise():
             event = receive(message)
             assert event == message, (event, message)
 
-        w = x("search", "--sync", "--onlyvisible", "--pid", str(app.pid)).splitlines()[0]
         ready, left, edge, center, sx, sy = receive("Ready composer", 30).split()
         assert ready == "Ready"
+        w = x("search", "--sync", "--onlyvisible", "--pid", str(app.pid)).splitlines()[0]
         x("mousemove", "--window", w, sx, sy, "click", "1", "type", "--delay", "70", "search")
         expect("Search typed")
         x("key", "Escape")

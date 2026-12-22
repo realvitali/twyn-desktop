@@ -1317,7 +1317,9 @@ mod tests {
 
     #[tokio::test]
     async fn shell_reports_exit_code_and_sudo_fails_fast() {
-        let out = shell("echo hi; exit 3", 10).await.unwrap_err();
+        // Allow for a cold PowerShell launch on hosted Windows runners.
+        let startup = if cfg!(windows) { 30 } else { 10 };
+        let out = shell("echo hi; exit 3", startup).await.unwrap_err();
         assert!(out.contains("hi") && out.contains("exit code 3"), "{out:?}");
         for cmd in [
             "sudo -k true",

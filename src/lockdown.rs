@@ -174,6 +174,7 @@ mod tests {
         assert!(output.contains("Lockdown"));
         assert!(!home.join("blocked.txt").exists());
         assert!(servers::detect(&http).await.is_empty());
+        assert!(servers::reconnect_local("tabbyapi:fixture").await.is_none());
         // Never ask the model to invent current news from an earlier discussion.
         for prompt in [
             "Latest Mars rover news with citations",

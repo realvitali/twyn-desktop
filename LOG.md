@@ -72,3 +72,5 @@
 2026-12-21 15:12 | Twyn (tests, local) | Tested a throwing WebGL context and kept keyboard and package checks independently observable before any artifact upload.
 2026-12-21 15:13 | Twyn (tests, local) | Matched the asynchronous desktop boot command in the keyboard fixture and traced Ready delivery and history loading.
 2026-12-21 15:31 | Twyn (desktop, local) | Used animated 2D chat rendering in explicitly software-only Linux sessions and verified typing, streaming and draft recovery on that path.
+2026-12-22 09:30 | Twyn (model servers, local) | Tried the saved private HTTP port on loopback for a missing selected model, verified provider status and model ID, and clarified when network approval is needed.
+2026-12-22 09:30 | Twyn (tests, local) | Tested local recovery, wrong models, address restrictions and Lockdown; verified TabbyAPI recovery and restart with an isolated desktop fixture.

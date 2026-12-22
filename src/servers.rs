@@ -193,6 +193,159 @@ pub fn saved_for_review(app: &str) -> Option<String> {
         .find(|s| !allowed(s))
 }
 
+// A server saved under a LAN or shared address may also listen on loopback.
+// Preserve the port, never the network host. Don't reinterpret HTTPS, public
+// servers, hostnames or privileged ports as local plaintext services.
+fn local_alternative(saved: &str) -> Option<String> {
+    let url = reqwest::Url::parse(&origin(saved)?).ok()?;
+    let port = url.port()?;
+    if url.scheme() != "http" || port < 1024 {
+        return None;
+    }
+    let host = url.host_str()?.trim_matches(['[', ']']);
+    let local = match host.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(ip)
+            if ip.is_private()
+                || ip.is_unspecified()
+                || matches!(ip.octets(), [100, 64..=127, _, _]) =>
+        {
+            "127.0.0.1"
+        }
+        std::net::IpAddr::V6(ip) if ip.is_unique_local() || ip.is_unspecified() => "[::1]",
+        _ => return None,
+    };
+    Some(format!("http://{local}:{port}"))
+}
+
+/// Only try the saved app's port for the selected model. Require both the model
+/// list and the app-specific status endpoint to identify it before using it.
+pub(crate) async fn reconnect_local(id: &str) -> Option<Found> {
+    if std::env::var_os("TWYN_OLLAMA_ONLY").is_some() {
+        return None;
+    }
+    let app = app_of(id)?;
+    let url = local_alternative(&saved_for_review(app)?)?;
+    let found = confirm_local(&url, id, app).await?;
+    if crate::lockdown::enabled() {
+        return None;
+    }
+    let mut models = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    models.retain(|f| f.id != id);
+    models.push(found.clone());
+    Some(found)
+}
+
+async fn confirm_local(url: &str, id: &str, app: &'static str) -> Option<Found> {
+    if !is_local(url) || app_of(id) != Some(app) {
+        return None;
+    }
+    let name = id.split_once(':')?.1;
+    let http = crate::local::direct_client().ok()?;
+    crate::lockdown::online(async {
+        let v: Value = http
+            .get(format!("{url}/v1/models"))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let model = v["data"].as_array()?.iter().find(|m| m["id"] == name)?;
+        let loaded = running(&http, url, app).await;
+        let found = listed_model(url, app, model, &loaded)?;
+        (found.loaded && found.id == id).then_some(found)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[test]
+fn local_recovery_preserves_only_private_http_ports() {
+    for host in ["192.168.1.4", "10.1.2.3", "100.88.1.2", "0.0.0.0"] {
+        assert_eq!(
+            local_alternative(&format!("http://{host}:5001")).as_deref(),
+            Some("http://127.0.0.1:5001")
+        );
+    }
+    assert_eq!(
+        local_alternative("http://[fd00::1]:8123").as_deref(),
+        Some("http://[::1]:8123")
+    );
+    for address in [
+        "https://10.0.0.1:5001",
+        "http://example.org:5001",
+        "http://203.0.113.42:5001",
+        "http://10.0.0.1:22",
+        "http://10.0.0.1:5001/path",
+        "http://user@10.0.0.1:5001",
+    ] {
+        assert!(local_alternative(address).is_none(), "{address}");
+    }
+}
+
+#[tokio::test]
+async fn local_recovery_requires_matching_model_and_provider_status() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![];
+            while !request.ends_with(b"\r\n\r\n") {
+                assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
+            }
+            let body = match String::from_utf8(request)
+                .unwrap()
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                ["GET", "/v1/models"] => {
+                    r#"{"data":[{"id":"custom","context_length":16384},{"id":"other"}]}"#
+                }
+                ["GET", "/v1/model"] => r#"{"id":"custom"}"#,
+                ["GET", "/api/ps"] => r#"{"models":[{"name":"custom"}]}"#,
+                ["GET", "/api/v0/models"] => r#"{"data":[{"id":"custom","state":"loaded"}]}"#,
+                _ => panic!("Unexpected recovery request"),
+            };
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    for prefix in ["tabbyapi", "ollama", "lmstudio"] {
+        let id = format!("{prefix}:custom");
+        let app = app_of(&id).unwrap();
+        let found = confirm_local(&url, &id, app).await.unwrap();
+        assert!(found.local && found.loaded);
+        assert_eq!(found.context, 16384);
+        assert!(
+            confirm_local(&url, &format!("{prefix}:other"), app)
+                .await
+                .is_none()
+        );
+        assert!(
+            confirm_local(&url, &format!("{prefix}:absent"), app)
+                .await
+                .is_none()
+        );
+    }
+    server.abort();
+}
+
 /// The app behind a served model's id ("tabbyapi:…" → TabbyAPI), if it is one.
 pub fn app_of(id: &str) -> Option<&'static str> {
     let prefix = id.split_once(':')?.0;
@@ -381,32 +534,12 @@ pub async fn detect(_http: &Client) -> Vec<Found> {
     let mut out = vec![];
     for (url, app, v, running) in replies.into_iter().flatten() {
         for m in v["data"].as_array().into_iter().flatten() {
-            let Some(name) = m["id"].as_str() else {
+            let Some(model) = listed_model(&url, app, m, &running) else {
                 continue;
             };
-            let low = name.to_lowercase();
-            if low.contains("embed") || low.contains("cloud") || low.contains("rerank") {
-                continue;
+            if !out.iter().any(|f: &Found| f.id == model.id) {
+                out.push(model);
             }
-            let id = format!("{}:{name}", app.to_lowercase().replace(' ', ""));
-            if out.iter().any(|f: &Found| f.id == id) {
-                continue;
-            }
-            out.push(Found {
-                id,
-                api_model: name.to_string(),
-                url: url.clone(),
-                app,
-                bytes: m["meta"]["size"].as_u64().unwrap_or(0),
-                local: is_local(&url),
-                context: ["max_model_len", "context_length"]
-                    .iter()
-                    .find_map(|k| m[k].as_u64())
-                    .or(m["meta"]["n_ctx"].as_u64())
-                    .map_or(4_096, |c| c.min(u32::MAX as u64) as u32),
-                loaded: running.iter().any(|(n, _)| n == name),
-                on_gpu: running.iter().any(|(n, gpu)| n == name && *gpu),
-            });
         }
     }
     if crate::lockdown::enabled() {
@@ -414,6 +547,34 @@ pub async fn detect(_http: &Client) -> Vec<Found> {
     }
     *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = out.clone();
     out
+}
+
+fn listed_model(
+    url: &str,
+    app: &'static str,
+    m: &Value,
+    running: &[(String, bool)],
+) -> Option<Found> {
+    let name = m["id"].as_str()?;
+    let low = name.to_lowercase();
+    if name.is_empty() || low.contains("embed") || low.contains("cloud") || low.contains("rerank") {
+        return None;
+    }
+    Some(Found {
+        id: format!("{}:{name}", app.to_lowercase().replace(' ', "")),
+        api_model: name.to_string(),
+        url: url.to_string(),
+        app,
+        bytes: m["meta"]["size"].as_u64().unwrap_or(0),
+        local: is_local(url),
+        context: ["max_model_len", "context_length"]
+            .iter()
+            .find_map(|k| m[k].as_u64())
+            .or(m["meta"]["n_ctx"].as_u64())
+            .map_or(4_096, |c| c.min(u32::MAX as u64) as u32),
+        loaded: running.iter().any(|(n, _)| n == name),
+        on_gpu: running.iter().any(|(n, gpu)| n == name && *gpu),
+    })
 }
 
 /// The model the user already runs that Twyn should suggest first: the biggest one, which

@@ -697,15 +697,19 @@ pub async fn prepare(
     use crate::{models, persona, servers};
     if let Some(app) = servers::app_of(model_id) {
         crate::lockdown::require_online().context("Lockdown requires an installed Twyn model")?;
-        if servers::get(model_id).is_none() {
-            servers::detect(http).await;
-        }
-        let woke_in = match servers::get(model_id) {
-            Some(_) => None,
-            None => Some(wake(http, app, hints.wake_secs, progress).await?),
-        };
         servers::detect(http).await;
-        let f = servers::get(model_id).ok_or(servers::Asleep(app))?;
+        let (f, woke_in) = if let Some(f) = servers::get(model_id) {
+            (f, None)
+        } else if let Some(f) = servers::reconnect_local(model_id).await {
+            (f, None)
+        } else {
+            let elapsed = wake(http, app, hints.wake_secs, progress).await?;
+            servers::detect(http).await;
+            (
+                servers::get(model_id).ok_or(servers::Asleep(app))?,
+                Some(elapsed),
+            )
+        };
         servers::require_allowed(&f.url)?;
         persona::set_active(&f.id);
         let server = Server::external(&f.url, &f.api_model, &f.id, f.app, f.context);
@@ -789,7 +793,7 @@ async fn wake(
     }
     if let Some(url) = crate::servers::saved_for_review(app) {
         anyhow::bail!(
-            "I couldn’t reach the selected model locally. The saved {app} server at {url} needs your approval for this session. Review it in Models or choose a local model."
+            "I couldn’t find the selected model locally. If {url} is your {app} server, review it in Models to allow it for this session. Otherwise start the local server and try again."
         );
     }
     Err(crate::servers::Asleep(app).into())

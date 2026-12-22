@@ -829,6 +829,23 @@ impl Lock {
 }
 
 fn main() {
+    // TEST only: isolate WebKitGTK from a session input method that can swallow
+    // keystrokes even while the caret and mouse paste still work. Re-exec before
+    // opening the profile or starting threads; never mutate the desktop session.
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    if std::env::var_os("TWYN_PREVIEW").is_some()
+        && std::env::var_os("TWYN_SYSTEM_INPUT").is_none()
+        && std::env::var("GTK_IM_MODULE").as_deref() != Ok("gtk-im-context-simple")
+    {
+        use std::os::unix::process::CommandExt;
+        if let Ok(exe) = std::env::current_exe() {
+            let err = std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .env("GTK_IM_MODULE", "gtk-im-context-simple")
+                .exec();
+            eprintln!("Could not start with basic keyboard input: {err}");
+        }
+    }
     // The report is saved to the Desktop and copied; the next start can carry on as usual.
     twyn::report::install_crash_handler(|_, _| {});
     // One runtime for Tauri and for Twyn's own background work, entered on the main thread

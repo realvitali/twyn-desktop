@@ -33,8 +33,11 @@ def exercise():
             assert event == message, (event, message)
 
         w = x("search", "--sync", "--onlyvisible", "--pid", str(app.pid)).splitlines()[0]
-        ready, left, edge, center = receive("Ready composer", 30).split()
+        ready, left, edge, center, sx, sy = receive("Ready composer", 30).split()
         assert ready == "Ready"
+        x("mousemove", "--window", w, sx, sy, "click", "1", "type", "--delay", "70", "search")
+        expect("Search typed")
+        x("key", "Escape")
 
         def type_in_chat(text, y):
             x("mousemove", "--window", w, left, y, "click", "1", "type", "--delay", "70", text)

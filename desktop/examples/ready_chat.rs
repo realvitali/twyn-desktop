@@ -52,7 +52,9 @@ fn open_chat(window: tauri::WebviewWindow) -> Value {
                 requestAnimationFrame(locateComposer);
                 return;
             }
-            window.__TAURI__.core.invoke('located', {x, edge, center});
+            const search = document.querySelector('.history-search input').getBoundingClientRect();
+            window.__TAURI__.core.invoke('located', {x, edge, center,
+                sx:Math.round(search.left+search.width/2), sy:Math.round(search.top+search.height/2)});
         }
         requestAnimationFrame(locateComposer);
     "#,
@@ -62,8 +64,16 @@ fn open_chat(window: tauri::WebviewWindow) -> Value {
 }
 
 #[tauri::command]
-fn located(x: i32, edge: i32, center: i32) {
-    println!("Ready {x} {edge} {center}");
+fn located(x: i32, edge: i32, center: i32, sx: i32, sy: i32) {
+    println!("Ready {x} {edge} {center} {sx} {sy}");
+}
+
+#[tauri::command]
+fn search_chats(query: String) -> Value {
+    if query == "search" {
+        println!("Search typed");
+    }
+    json!([])
 }
 
 #[tauri::command]
@@ -152,6 +162,7 @@ fn main() {
             chats,
             open_chat,
             located,
+            search_chats,
             new_chat,
             greet,
             send,

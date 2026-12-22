@@ -73,7 +73,16 @@ async function startCompanion() {
 invoke("scene").then(info=>{
   if(!info.preview)return;
   const canvas=h("canvas",{width:70,height:80});
-  document.body.append(h("div",{id:"test"},canvas,h("b",{},"TESTING")));
+  // TEST only. Show which stage reached the webview without reading, logging
+  // or forwarding any key, clipboard contents or field value.
+  const inputStage=h("span",{class:"input-stage"});
+  document.body.append(h("div",{id:"test"},canvas,h("b",{},"TESTING"),inputStage));
+  for(const [event,label] of [["focusin","Focused"],["keydown","Key received"],
+    ["compositionstart","Composing"],["input","Text edited"],["focusout",""]]){
+    document.addEventListener(event,e=>{
+      if(e.target.matches?.("#message,.history-search input")) inputStage.textContent=label;
+    },true);
+  }
   const c=canvas.getContext("2d");
   function dance(ms){
     const t=ms/260,s=Math.sin(t),b=Math.cos(t);

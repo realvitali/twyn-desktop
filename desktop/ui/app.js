@@ -1079,7 +1079,6 @@ $("#composer").onsubmit = (e) => { e.preventDefault(); state.running ? stop() : 
 function focusChat() {
   const box = $("#message");
   box.focus({preventScroll:true});
-  if (window.mirrorUntil > performance.now()) invoke("release_hud_focus").catch(()=>{});
   invoke("focus_composer").then(() => {
     // A click that reactivates a window can blur the field after pointerdown.
     // Never override another input, approval, text selection or active editor.
@@ -1090,6 +1089,13 @@ function focusChat() {
     if (!document.hasFocus()) toast("Couldn't focus the chat window.");
   });
 }
+// Keyboard ownership is independent of the animation lease. A paused mirror
+// can still have a HUD editor open when a desktop field is clicked.
+document.addEventListener("pointerdown", e => {
+  if (e.isTrusted && e.button === 0 && e.isPrimary &&
+      e.target.closest("input,textarea,#composer") && !e.target.closest("button"))
+    invoke("release_hud_focus").catch(()=>{});
+}, true);
 $("#composer").addEventListener("pointerdown", e => {
   if (!e.isTrusted || e.button !== 0 || !e.isPrimary || e.target.closest("button")) return;
   if (e.target === e.currentTarget) e.preventDefault();

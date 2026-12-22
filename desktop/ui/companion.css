@@ -23,4 +23,5 @@ dialog.choice {width:min(430px,94vw);background:radial-gradient(ellipse at top,#
 .choice button:first-of-type {background:var(--ice);color:#08131b;font-weight:600;box-shadow:0 0 20px #97defe20}
 #test {position:fixed;z-index:99;bottom:55px;left:12px;pointer-events:none;display:flex;align-items:center;color:#ff7066;text-shadow:0 0 10px #000;font-size:29px}
 #test b {animation:test-flash 1.2s infinite}
+#test .input-stage {position:absolute;left:70px;bottom:0;font:13px system-ui;color:var(--ice);white-space:nowrap}
 @keyframes test-flash {50%{opacity:.2}}

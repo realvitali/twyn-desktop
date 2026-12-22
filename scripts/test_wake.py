@@ -58,7 +58,10 @@ def exercise(root, db):
     draft = "SELECT draft FROM chat WHERE id=2"
     turns = "SELECT count(*) FROM turn WHERE chat=2"
     for attempt in range(2):
-        app = subprocess.Popen(["/work/test"], env=dict(os.environ, XDG_RUNTIME_DIR=str(root)))
+        env = dict(os.environ, XDG_RUNTIME_DIR=str(root), GTK_IM_MODULE="ibus")
+        if attempt:
+            env["TWYN_SYSTEM_INPUT"] = "1"
+        app = subprocess.Popen(["/work/test"], env=env)
         try:
             w = x("search", "--sync", "--onlyvisible", "--name", "^Twyn").splitlines()[0]
             x("windowfocus", w)
@@ -68,7 +71,18 @@ def exercise(root, db):
                 expect(turns, 4)
                 assert Provider.requests[-1] == "restart"
                 break
-            x("mousemove", "--window", w, "625", "752", "click", "1", "type", " hello")
+            # Real keyboard events in both editors. Copy from the search input
+            # inside this private X server and verify the exact saved draft.
+            x("mousemove", "--window", w, "80", "236", "click", "1")
+            time.sleep(.4)
+            x("type", "--delay", "80", "search")
+            x("key", "--delay", "100", "ctrl+a", "ctrl+c", "Escape")
+            x("mousemove", "--window", w, "625", "752", "click", "1")
+            time.sleep(.3)
+            x("key", "ctrl+v")
+            expect(draft, "preservesearch")
+            x("key", "ctrl+a")
+            x("type", "preserve hello")
             expect(draft, "preserve hello")
             x("key", "Return")
             time.sleep(.5)

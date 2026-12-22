@@ -92,3 +92,7 @@
 2026-12-22 14:47 | Twyn (design, local) | Replaced gradient treatments in the preview with translucent glass, blurred backdrops and fine rim highlights; checked control corners against shared variables.
 2026-12-22 14:50 | Twyn (desktop, local) | Applied approved glass surfaces, selection lighting and ready glow to desktop, disabling backdrop blur in performance mode.
 2026-12-22 14:50 | Twyn (tests, local) | Made glass control inventories and ready-state checks standard and switched design review to the shipped stylesheet.
+2026-12-22 15:04 | Twyn (desktop, local) | Tried GTK's basic input method in Linux TEST only, with a system-input opt-out and a transient focus/key/edit indicator that never reads typed content.
+2026-12-22 15:04 | Twyn (desktop, local) | Requested HUD keyboard release on editor clicks independently of the mirror animation lease.
+2026-12-22 15:04 | Twyn (tests, local) | Exercised native search typing, private clipboard transfer and draft editing before model recovery.
+2026-12-22 15:05 | Twyn (tests, local) | Checked the exact search query before switching fields in the native keyboard fixture and paced clipboard shortcuts separately.

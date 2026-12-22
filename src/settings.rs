@@ -356,7 +356,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             (true, _) => th().accent,
             _ => th().text,
         };
-        let left = format!("{}{:<20}", if on { "› " } else { "  " }, label(*row));
+        let left = format!("{}{:<22}", if on { "› " } else { "  " }, label(*row));
         let room = (col.width as usize).saturating_sub(left.len() + 2);
         lines.push(Line::from(vec![
             left.fg(tc).bold(),

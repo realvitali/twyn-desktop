@@ -1,4 +1,5 @@
 mod cli;
+mod input;
 mod install;
 mod onboard;
 mod panel;
@@ -264,6 +265,8 @@ pub struct App {
     run: Option<Run>,
     status: String,
     scroll: u16,
+    /// How much of the open draft is after the cursor, in bytes.
+    after: usize,
     hw: hardware::Hardware,
     engine: Option<engine::Server>,
     setup: Option<Setup>,
@@ -326,6 +329,7 @@ fn load(db: Connection) -> Result<App> {
         run: None,
         status: String::new(),
         scroll: 0,
+        after: 0,
         hw,
         engine: None,
         setup: None,
@@ -342,9 +346,62 @@ fn load(db: Connection) -> Result<App> {
     })
 }
 
+/// An app on an empty data folder, past first run.
+#[cfg(test)]
+fn test_app() -> App {
+    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("twyn-app-{}", std::process::id()));
+        // SAFETY: set once, before any test here opens the data folder.
+        unsafe { std::env::set_var("TWYN_HOME", &dir) };
+        store::open().unwrap();
+        dir
+    });
+    // Tests run side by side, so each gets a database of its own.
+    let db = home.join(format!("{:?}.sqlite3", std::thread::current().id()));
+    std::fs::copy(home.join("chats.sqlite3"), &db).unwrap();
+    let mut app = load(Connection::open(db).unwrap()).unwrap();
+    app.onboard = None;
+    app
+}
+
 impl App {
     fn set(&self, k: &str, v: &str) -> Result<()> {
         store::set(&self.db, k, v)
+    }
+    /// Pasted text goes to whatever is being typed in.
+    fn paste(&mut self, http: &reqwest::Client, text: &str) -> Result<()> {
+        if self.routines.open || self.routines.pending.is_some() || self.debug.help {
+            return Ok(());
+        }
+        if matches!(self.screen, Screen::Home { .. }) {
+            self.new_chat()?;
+        }
+        match self.screen {
+            Screen::Chat(i) if self.run.is_none() || self.greeting() => {
+                if !input::insert(&mut self.chats[i].draft, &mut self.after, text) {
+                    self.status = "That was too long to paste, so its end was left out".into();
+                }
+                self.persist_draft()?;
+            }
+            Screen::Me => {
+                if let Some(t) = &mut self.me {
+                    t.insert_str(text);
+                }
+            }
+            Screen::Onboard => {
+                for c in text.chars() {
+                    onboard_key(self, http, K::Char(c))?;
+                }
+            }
+            Screen::Settings if self.settings.renaming.is_some() => {
+                for c in text.chars() {
+                    settings::key(&mut self.settings, &self.model, K::Char(c));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
     fn current(&self) -> Option<usize> {
         match self.screen {
@@ -373,6 +430,7 @@ impl App {
     fn open(&mut self, i: usize) {
         self.screen = Screen::Chat(i);
         self.scroll = 0;
+        self.after = 0;
     }
     /// Back to home. A chat with nothing in it is removed rather than left as clutter.
     fn open_settings(&mut self) {
@@ -768,6 +826,10 @@ impl App {
     fn send(&mut self, http: reqwest::Client) {
         self.queue(http, false)
     }
+    /// The twyn is saying hello, which doesn't keep the user from writing.
+    pub fn greeting(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.opener)
+    }
     /// Let the twyn speak first in a fresh chat, as soon as the model is ready.
     fn greet(&mut self, http: reqwest::Client) {
         self.queue(http, true)
@@ -779,6 +841,7 @@ impl App {
         }
         self.status.clear();
         self.scroll = 0;
+        self.after = 0;
         self.run = Some(Run {
             task: None,
             rx: None,
@@ -1115,6 +1178,8 @@ fn frame(t: &mut ratatui::DefaultTerminal, draw: impl FnOnce(&mut ratatui::Frame
 async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
     let mut review: Option<(Vec<String>, usize)> = None;
     let mut tour = twyn::tour::pending(&app.db).then_some(0usize);
+    // An event read while looking for the end of a paste, waiting its turn.
+    let mut held = None;
     let http = local::client()?;
     app.refresh(&http);
     if update::due(&app.db) {
@@ -1233,11 +1298,18 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                 .unwrap_or(Duration::MAX)
                 .min(Duration::from_millis(500))
         };
-        if !event::poll(wait)? {
+        if held.is_none() && !event::poll(wait)? {
             continue;
         }
-        let Event::Key(k) = event::read()? else {
-            continue;
+        let k = match held.take().map_or_else(event::read, Ok)? {
+            Event::Key(k) => k,
+            Event::Paste(text) => {
+                if review.is_none() && tour.is_none() {
+                    app.paste(&http, &input::clean(&text))?;
+                }
+                continue;
+            }
+            _ => continue,
         };
         if k.kind == KeyEventKind::Release {
             continue;
@@ -1452,7 +1524,15 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             Screen::Home {
                 selected,
                 confirm_delete,
-            } => home_key(&mut app, k.code, selected, confirm_delete)?,
+            } => home_key(&mut app, k.code, ctrl, selected, confirm_delete)?,
+            Screen::Chat(_)
+                if cfg!(windows)
+                    && k.code == K::Enter
+                    && (app.run.is_none() || app.greeting())
+                    && more_text(&mut held)? =>
+            {
+                app.paste(&http, "\n")?
+            }
             Screen::Chat(i) => chat_key(&mut app, &http, k.code, ctrl, i)?,
             Screen::Models {
                 selected,
@@ -1464,10 +1544,33 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
     Ok(())
 }
 
+/// Whether more text is right behind this key press. Windows reports a paste as key presses,
+/// so an Enter with text behind it is one of the paste's line breaks.
+fn more_text(held: &mut Option<Event>) -> Result<bool> {
+    while held.is_none() && event::poll(Duration::ZERO)? {
+        let next = event::read()?;
+        if !matches!(&next, Event::Key(k) if k.kind == KeyEventKind::Release) {
+            *held = Some(next);
+        }
+    }
+    Ok(match held {
+        Some(Event::Key(k)) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+            matches!(k.code, K::Char(_) | K::Enter | K::Tab)
+        }
+        _ => false,
+    })
+}
+
 /// Home rows: 0 New chat, 1 Me, 2 Settings, then recent chats.
 pub const HOME_FIXED: usize = 3;
 
-fn home_key(app: &mut App, key: K, selected: usize, confirm_delete: bool) -> Result<()> {
+fn home_key(
+    app: &mut App,
+    key: K,
+    ctrl: bool,
+    selected: usize,
+    confirm_delete: bool,
+) -> Result<()> {
     let rows = app.chats.len() + HOME_FIXED;
     let mut next = (selected, false);
     match key {
@@ -1509,7 +1612,7 @@ fn home_key(app: &mut App, key: K, selected: usize, confirm_delete: bool) -> Res
             }
         }
         // Typing anything starts a new chat with it.
-        K::Char(ch) if !ch.is_control() => {
+        K::Char(ch) if !ctrl && !ch.is_control() => {
             app.new_chat()?;
             app.chats[0].draft.push(ch);
             return Ok(());
@@ -1760,7 +1863,15 @@ fn models_key(
 }
 
 fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize) -> Result<()> {
-    if let Some(r) = &mut app.run {
+    if app.greeting() && key != K::Esc {
+        // The user can write during the greeting; sending or leaving ends it.
+        let send = key == K::Enter && !app.chats[i].draft.trim().is_empty();
+        if (send || ctrl && key == K::Char('n'))
+            && let Some(t) = app.run.take().and_then(|r| r.task)
+        {
+            t.abort();
+        }
+    } else if let Some(r) = &mut app.run {
         if let Some(ask) = &mut r.ask {
             match key {
                 K::Down | K::PageDown | K::Up | K::PageUp => {
@@ -1820,25 +1931,43 @@ fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize)
             return app.command(i);
         }
         K::Enter => app.send(http.clone()),
-        K::Backspace => {
-            app.chats[i].draft.pop();
-        }
         K::Char('u') if ctrl => app.chats[i].draft.clear(),
-        K::Char(ch)
-            if !ctrl && !ch.is_control() && app.chats[i].draft.len() + ch.len_utf8() <= 4000 =>
-        {
-            app.chats[i].draft.push(ch)
-        }
-        _ => return Ok(()),
+        K::Char(_) if ctrl => return Ok(()),
+        _ => input::edit(&mut app.chats[i].draft, &mut app.after, key),
     }
     app.persist_draft()
+}
+
+/// Give the terminal back as it was.
+fn restore() {
+    let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
+    ratatui::restore();
+}
+
+/// Refuse options the app doesn't know, rather than open as if they had worked.
+fn check_options(args: &[String]) -> Result<()> {
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--debug" | install::IN_TERMINAL => {}
+            "--theme" => {
+                let name = args.next().unwrap_or_default();
+                anyhow::ensure!(
+                    ui::THEMES.iter().any(|t| t.name == name),
+                    "No theme named \"{name}\". `twyn --themes` lists them."
+                );
+            }
+            _ => anyhow::bail!("Unknown option {arg}. `twyn --help` lists them."),
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     report::install_crash_handler(|path, copied| {
         // Out of full-screen mode, then explain and keep the window open until it's read.
-        ratatui::restore();
+        restore();
         report::explain("Twyn crashed. Sorry about that!", path, copied);
     });
     let args: Vec<String> = std::env::args().collect();
@@ -1930,6 +2059,7 @@ async fn main() -> Result<()> {
     if args.get(1).is_some_and(|a| a == "ask") {
         return cli::ask(&args[2..]).await;
     }
+    check_options(&args[1..])?;
     let db = store::open()?;
     // One window at a time, so two copies don't each start an engine for the same model.
     let Some(_lock) = store::lock()? else {
@@ -1952,8 +2082,9 @@ async fn main() -> Result<()> {
     }
     let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle("Twyn"));
     let mut t = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
     let result = run(&mut t, app).await;
-    ratatui::restore();
+    restore();
     if let Err(e) = &result {
         log_error(e);
         let (path, copied) = report::send(Some(&format!("{e:#}")));
@@ -1964,4 +2095,74 @@ async fn main() -> Result<()> {
         );
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An app with an empty data folder and a model that never finishes loading.
+    fn app() -> App {
+        let mut app = test_app();
+        app.setup = Some(Setup {
+            stage: String::new(),
+            model: String::new(),
+            percent: None,
+            progress: mpsc::unbounded_channel().1,
+            task: tokio::spawn(std::future::pending()),
+        });
+        app
+    }
+
+    #[tokio::test]
+    async fn writing_during_the_greeting() {
+        let (mut app, http) = (app(), reqwest::Client::new());
+        app.new_chat().unwrap();
+        app.greet(http.clone());
+        for c in "hi".chars() {
+            chat_key(&mut app, &http, K::Char(c), false, 0).unwrap();
+        }
+        assert_eq!(app.chats[0].draft, "hi");
+        assert!(app.greeting());
+        chat_key(&mut app, &http, K::Enter, false, 0).unwrap();
+        assert!(app.run.as_ref().is_some_and(|r| !r.opener));
+    }
+
+    #[tokio::test]
+    async fn shortcuts_on_home_type_nothing() {
+        let mut app = app();
+        let chats = app.chats.len();
+        home_key(&mut app, K::Char('d'), true, 0, false).unwrap();
+        assert_eq!(app.chats.len(), chats);
+        home_key(&mut app, K::Char('d'), false, 0, false).unwrap();
+        assert_eq!(app.chats[0].draft, "d");
+    }
+
+    #[tokio::test]
+    async fn settings_names_stand_apart() {
+        let mut app = app();
+        app.open_settings();
+        let mut screen =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 40)).unwrap();
+        screen.draw(|f| ui::draw(f, &app)).unwrap();
+        let shown = screen.backend().to_string();
+        assert!(shown.contains("Send a problem report for when"), "{shown}");
+    }
+
+    #[test]
+    fn unknown_options_are_refused() {
+        let check =
+            |args: &[&str]| check_options(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        let theme = ui::THEMES[1].name;
+        assert!(check(&[]).is_ok());
+        assert!(check(&["--theme", theme, "--debug", install::IN_TERMINAL]).is_ok());
+        for args in [
+            &["--them", theme][..],
+            &["--theme", "nope"],
+            &["--theme"],
+            &["hi"],
+        ] {
+            assert!(check(args).is_err(), "{args:?}");
+        }
+    }
 }

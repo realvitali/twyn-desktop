@@ -9,7 +9,7 @@ use std::path::PathBuf;
 pub const BIN_DIR: &str = "bin";
 
 /// Passed when Twyn reopens itself in Windows Terminal, so it never does it twice.
-const IN_TERMINAL: &str = "--in-terminal";
+pub const IN_TERMINAL: &str = "--in-terminal";
 
 pub fn installed_exe() -> PathBuf {
     data_dir()

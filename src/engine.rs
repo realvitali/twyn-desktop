@@ -538,6 +538,8 @@ impl Server {
             .stdout(log.try_clone()?)
             .stderr(log)
             .kill_on_drop(true);
+        #[cfg(target_os = "linux")]
+        die_with_twyn(&mut cmd);
         if let Some(dir) = bin.parent() {
             cmd.current_dir(dir);
         }
@@ -611,6 +613,38 @@ impl Server {
             None => true,
         }
     }
+}
+
+/// kill_on_drop only runs when Twyn closes normally. If Twyn itself is killed, have the
+/// kernel stop the engine too. The signal follows the thread that spawns it, so only spawn
+/// from the async runtime, whose threads last as long as Twyn.
+#[cfg(target_os = "linux")]
+fn die_with_twyn(cmd: &mut Command) {
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The kernel ties the engine to the thread that spawned it, so ending a thread without
+/// dropping the engine stands in for killing Twyn.
+#[cfg(target_os = "linux")]
+#[test]
+fn engine_dies_with_twyn() {
+    use std::os::unix::process::ExitStatusExt;
+    let mut orphan = std::thread::spawn(|| {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("5");
+        die_with_twyn(&mut cmd);
+        cmd.into_std().spawn().unwrap()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(orphan.wait().unwrap().signal(), Some(libc::SIGKILL));
 }
 
 fn log_tail() -> String {

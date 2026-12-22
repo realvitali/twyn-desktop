@@ -57,12 +57,14 @@ function downloaded(done, total, from) {
 // The chosen model's server isn't answering (Twyn keeps knocking and connects when it's back).
 listen("asleep", ({ payload }) => {
   state.engine = { status: "asleep", stage: "", percent: null, error: payload, attempted:state.engine.attempted };
+  finishWake();
   showEngine();
 });
 listen("ready", ({ payload }) => {
   const resume = document.activeElement === $("#reconnect") ||
     (document.activeElement === document.body && ["asleep","error","loading"].includes(state.engine.status));
   if (state.boot) state.boot.model = payload;
+  finishWake();
   state.engine = { status: "ready", stage: "", percent: 100, error: "", model: payload };
   showEngine();
   if (resume && state.page === "chat" && !state.ask && !$(".modal:not([hidden])"))
@@ -77,6 +79,7 @@ listen("slow_warmup", () => {
 });
 listen("setup_error", ({ payload }) => {
   state.engine = { status: "error", stage: "", percent: null, error: payload.message || payload, review: payload.review, attempted:state.engine.attempted };
+  finishWake(payload.review);
   showEngine();
 });
 
@@ -100,9 +103,14 @@ function showEngine() {
   const served = /^(tabbyapi|ollama|lmstudio):/.test(state.boot?.model || "");
   status.disabled = !offline && !missing;
   status.title = offline ? "Connection details" : "";
-  $("#model-notice").hidden = !offline && !missing;
-  $("#model-notice span").textContent = missing
+  const waking = !!state.wake && !missing && e.status !== "ready";
+  $("#model-notice").hidden = !offline && !missing && !waking;
+  $("#reconnect").hidden = waking;
+  $("#reconnect").disabled = waking;
+  $("#model-notice span").textContent = waking ? "Waking up…" : missing
     ? "Choose a local model to start chatting."
+    : state.wakeError ? state.wakeError
+    : e.review && !state.boot?.lockdown ? "Review the saved server to connect."
     : offline && e.attempted && served ? `Open ${{tabbyapi:"TabbyAPI",ollama:"Ollama",lmstudio:"LM Studio"}[state.boot.model.split(":")[0]]} and load your model to reconnect.`
     : offline && e.attempted ? "Couldn’t start. Check Models for help."
     : "Asleep. You can still type.";
@@ -116,7 +124,7 @@ function showEngine() {
   $(".status-text").textContent =
     missing ? "Choose a model" :
     e.status === "ready" ? "ready" :
-    offline ? "asleep" :
+    offline ? "Connection details" :
     e.status === "loading" ? `${e.stage.toLowerCase()}${e.percent != null ? ` ${e.percent}%` : "…"}` : "";
   // The body rests the way the engine really is, and its words say so.
   resting();
@@ -135,38 +143,103 @@ function showEngine() {
   updateWake();
 }
 
-async function reconnect(command = "retry_setup", args = {}) {
-  const btn = $("#reconnect");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  btn.textContent = "Waking…";
-  state.engine.attempted = true;
+function clearWake() {
+  if (state.wake) clearTimeout(state.wake.timer);
+  state.wake = null;
+}
+
+// retry_setup starts a worker. Its return tells us nothing about readiness.
+function beginWake(review) {
+  clearWake();
+  state.wakeError = "";
+  const attempt = {model:state.boot.model, review};
+  state.wake = attempt;
+  attempt.timer = setTimeout(() => {
+    if (state.wake !== attempt) return;
+    clearWake();
+    showEngine();
+  }, 30000);
+  showEngine();
+  return attempt;
+}
+
+function finishWake(review = false) {
+  const attempt = state.wake;
+  if (attempt?.checking && state.engine.status !== "ready") return;
+  // A user service starts asynchronously. Give the automatic local retry a
+  // chance to find the model before offering any saved network alternative.
+  if (attempt?.localGrace && (review || state.engine.status === "asleep")) {
+    attempt.localGrace = false;
+    return;
+  }
+  if (review && attempt?.review && attempt.model === state.boot?.model &&
+      state.page === "chat" && !state.boot.lockdown && !state.ask && !$(".modal:not([hidden])")) {
+    attempt.review = false;
+    reviewWake(attempt);
+    return;
+  }
+  clearWake();
+  state.wakeError = "";
+}
+
+function wakeFailed(attempt, error) {
+  if (state.wake !== attempt) return;
+  clearWake();
+  if (state.page === "chat") state.wakeError = String(error);
+  else toast(String(error),8000);
+  showEngine();
+}
+
+async function reviewWake(attempt) {
+  attempt.checking = true;
   try {
-    await invoke(command, args);
-    if (!awake()) toast("Waking up…");
-  } catch (e) { toast(String(e), 8000); }
-  finally { btn.disabled = false; showEngine(); }
+    const info = await invoke("network_servers");
+    if (state.wake !== attempt) return;
+    if (awake() || state.boot.lockdown || state.page !== "chat" || state.boot.model !== attempt.model ||
+        state.ask || $(".modal:not([hidden])") || !info.saved || !info.urls.includes(info.saved)) {
+      clearWake();
+      showEngine();
+      return;
+    }
+    clearTimeout(attempt.timer);
+    await reviewServer(info.saved,info.warning,attempt);
+    if (state.wake === attempt) { clearWake(); showEngine(); }
+  } catch (err) { wakeFailed(attempt,err); }
+}
+
+async function reconnect(command = "retry_setup", args = {}, review = false) {
+  const attempt = beginWake(review);
+  attempt.localGrace = command === "start_tabby" && review;
+  state.engine.attempted = true;
+  try { await invoke(command, args); }
+  catch (err) { wakeFailed(attempt,err); }
 }
 
 $("#reconnect").onclick = async () => {
   if (!state.boot.model) return openPage("models");
+  if (state.wake || awake()) return;
   focusChat();
-  if (!$("#start-tabby").hidden && await invoke("can_start_tabby").catch(()=>false) && !awake())
-    await $("#start-tabby").onclick();
-  else if (state.engine.review && !state.boot.lockdown) {
-    const info = await invoke("network_servers").catch(()=>null);
-    if (!awake() && info?.saved && info.urls.includes(info.saved)) await reviewServer(info.saved, info.warning);
-    else if (!awake()) await reconnect();
-  }
-  else await reconnect();
+  const attempt = beginWake(false);
+  attempt.checking = true;
+  const start = !$("#start-tabby").hidden && await invoke("can_start_tabby").catch(()=>false);
+  if (state.wake !== attempt || awake()) return;
+  if (state.boot.model !== attempt.model || state.page !== "chat") { clearWake(); showEngine(); return; }
+  if (start) {
+    clearTimeout(attempt.timer);
+    await startTabby(attempt);
+    if (state.wake === attempt) { clearWake(); showEngine(); }
+  } else if (state.engine.review && !state.boot.lockdown) await reviewWake(attempt);
+  else await reconnect("retry_setup", {}, true);
   if (state.page === "chat" && !state.ask && document.activeElement === document.body)
     focusChat();
 };
 $("#leave-lockdown").onclick = () => changeLockdown(false);
-$("#start-tabby").onclick = async () => {
-  if (await confirmDialog("Wake your local model?", "Twyn can start TabbyAPI on this computer. It may use graphics memory and accept connections according to your TabbyAPI settings.", "Start"))
-    await reconnect("start_tabby");
-};
+$("#start-tabby").onclick = () => startTabby();
+async function startTabby(attempt) {
+  if (!await confirmDialog("Wake your local model?", "Twyn can start TabbyAPI on this computer. It may use graphics memory and accept connections according to your TabbyAPI settings.", "Start")) return;
+  if (awake() || (attempt && (state.wake !== attempt || attempt.model !== state.boot.model))) return;
+  await reconnect("start_tabby", {}, !!attempt);
+}
 $("#local-port").onclick = async () => {
   const id = state.boot.model;
   const port = h("input", {class:"confirm-input", type:"number", min:"1024", max:"65535",
@@ -416,6 +489,8 @@ async function changeLockdown(on) {
 }
 
 listen("lockdown_changed", async ({ payload }) => {
+  clearWake();
+  state.wakeError = "";
   if (payload) { clearHudStream(); window.mirrorUntil=0; }
   if (!state.boot || $("#app").hidden) return location.reload();
   state.boot.lockdown = payload;
@@ -727,9 +802,9 @@ const awake = () => state.engine.status === "ready";
  */
 function resting() {
   const e = state.engine;
-  if (e.status === "asleep" || e.status === "error" || e.status === "idle") act("asleep", "asleep");
+  if (e.status === "asleep" || e.status === "error" || e.status === "idle") act("asleep", "");
   else if (e.status === "loading") {
-    act("waking", "waking up");
+    act("waking", "");
   } else if (awake() && state.running && !state.live?.text) act("thinking", "thinking…");
   else if (awake() && !state.running) act("idle", "");
 }
@@ -1069,7 +1144,7 @@ async function send() {
   }
   if (!state.boot.model || ["error","asleep"].includes(state.engine.status)) {
     saveDraft();
-    $("#model-notice span").textContent = state.boot.model ? "Draft kept. Wake to send." : "Draft kept. Choose a model first.";
+    if (!state.wake) $("#model-notice span").textContent = state.boot.model ? "Draft kept. Wake to send." : "Draft kept. Choose a model first.";
     return;
   }
   box.value = "";
@@ -1656,16 +1731,22 @@ listen("routine_alert", ({ payload }) => {
   refreshOpenRoutines();
 });
 
-async function reviewServer(url, warning) {
+async function reviewServer(url, warning, attempt) {
     const check = h("input", { type: "checkbox" });
     const consent = h("label", { style: "overflow-wrap:anywhere" }, check, ` I trust ${url} with this data.`);
     if (!await confirmDialog("Allow this network server?", warning, "Allow for this session", consent, () => check.checked)) return;
+    if (attempt && (state.wake !== attempt || state.boot.lockdown || awake() || state.boot.model !== attempt.model)) return;
     try {
       await invoke("approve_server", { url });
+      if (attempt) {
+        if (state.wake === attempt && !awake() && state.boot.model === attempt.model && !state.boot.lockdown)
+          await reconnect();
+        return;
+      }
       if (!$("#app").hidden && ["error","asleep"].includes(state.engine.status) &&
           /^(tabbyapi|ollama|lmstudio):/i.test(state.boot.model)) await invoke("retry_setup");
     }
-    catch (e) { toast(String(e), 7000); }
+    catch (e) { if (attempt) throw e; toast(String(e), 7000); }
 }
 
 async function networkButton(refresh) {
@@ -1762,12 +1843,11 @@ function confirmDialog(title, text, yes, extra, valid = () => true) {
 
 let toastTimer = 0;
 function toast(text, ms = 4000) {
-  const t = $("#toast");
+  const chat = !$("#app").hidden && state.page === "chat";
+  const t = chat ? $("#chat-note") : $("#toast");
+  $("#chat-note").hidden = $("#toast").hidden = true;
   t.replaceChildren(h("span", {}, text));
   t.hidden = false;
-  // Clear of the message box and the memory note just above it.
-  const box = $("#composer").getBoundingClientRect();
-  t.style.bottom = box.height ? `${innerHeight - box.top + 32}px` : "";
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }

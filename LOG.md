@@ -100,3 +100,6 @@
 2026-12-22 15:17 | Twyn (desktop, local) | Shortened Wake and recent times, personalized the message placeholder, brightened both hints and faded the bottom of the chat scroll area.
 2026-12-22 15:17 | Twyn (desktop, local) | Saved bounded web source titles and links and displayed completed research as a quiet expandable source list while preserving other warnings.
 2026-12-22 15:17 | Twyn (tests, local) | Covered pins across cleanup and reopening, menu actions, placeholder text, source links, blocked URLs and the message fade.
+2026-12-22 15:51 | Twyn (desktop, local) | Centered chat notices just above the composer, removed duplicate sleep and wake labels, and replaced floating chat notices with plain text.
+2026-12-22 15:51 | Twyn (desktop, local) | Kept a single wake request active through local startup and delayed server review, preserving explicit consent and Lockdown.
+2026-12-22 15:51 | Twyn (tests, local) | Checked notice spacing, double-click suppression, delayed server consent, automatic continuation and draft focus at three sizes.

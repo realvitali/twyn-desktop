@@ -15,7 +15,7 @@ async function startup() {
     state:{engine:{}, boot:{model:"tabbyapi:fixture"}},
     listen:(name,fn)=>{events[name]=fn;}, $:name=>nodes[name],
     h:()=>({}), userMsg:()=>({}), grow(){},saveDraft(){},
-    showEngine(){},applyPolicy(){},refreshChats:async()=>[],newChat:async()=>{},
+    showEngine(){},finishWake(){},applyPolicy(){},refreshChats:async()=>[],newChat:async()=>{},
     invoke: async name=>{calls.push(name);return {urls:[url],saved:url,warning:"test"};},
     choices:async (_,msg,options)=>{assert.equal(msg,reason);assert.equal(options[0][1],"review");return "review";},
     confirmDialog:async()=>consent
@@ -61,9 +61,9 @@ async function startup() {
 startup().catch(e=>{console.error(e);process.exitCode=1;});
 async function recovery() {
   const nodes = {}, calls = [];
-  const state = {boot:{model:"tabbyapi:fixture",user_services:true,lockdown:false},engine:{status:"asleep",error:"Not answering"}};
+  const state = {page:"chat",boot:{model:"tabbyapi:fixture",user_services:true,lockdown:false},engine:{status:"asleep",error:"Not answering"}};
   const $ = name => name === "#naming .setup" || name === "#live .waking" ? null : (nodes[name] ??= {});
-  const ui = {state,$,resting(){},toast(){},focusChat(){},awake:()=>false,invoke:async cmd=>cmd==="can_start_tabby"?false:calls.push(cmd),
+  const ui = {state,$,document:{},setTimeout(){},clearTimeout(){},resting(){},toast(){},focusChat(){},awake:()=>false,invoke:async cmd=>cmd==="can_start_tabby"?false:calls.push(cmd),
     confirmDialog:async()=>false,changeLockdown:()=>calls.push("lockdown"),openPage:()=>calls.push("models")};
   vm.runInNewContext(app.slice(app.indexOf("function showEngine()"),app.indexOf("// ── First run")),ui);
   ui.showEngine();
@@ -74,6 +74,10 @@ async function recovery() {
   assert.deepEqual(calls,[],"decline must not start a service");
   await $("#reconnect").onclick();
   assert.deepEqual(calls,["retry_setup"]);
+  assert.equal($("#reconnect").hidden,true);
+  await $("#reconnect").onclick();
+  assert.deepEqual(calls,["retry_setup"]);
+  ui.finishWake();
   state.engine = {status:"error",error:"Review address",review:true};
   ui.showEngine();
   assert.equal($("#model-details").textContent,"Review server…");
@@ -246,13 +250,15 @@ async function dialogFocus() {
 }
 dialogFocus().catch(e=>{console.error(e);process.exitCode=1;});
 {
-  const note = {style:{},replaceChildren(){}}, box = {top:700,height:56};
-  const ui = {innerHeight:780,clearTimeout(){},setTimeout(){},h(){},
-    $:name=>name==="#toast"?note:{getBoundingClientRect:()=>box}};
+  const note = {replaceChildren(){}}, global = {replaceChildren(){}};
+  const ui = {state:{page:"chat"},clearTimeout(){},setTimeout(){},h(){},
+    $:name=>name==="#toast"?global:note};
   vm.runInNewContext(part("let toastTimer","// ── Start"),ui);
   ui.toast("Reply stopped");
-  assert.ok(780-parseInt(note.style.bottom,10)<box.top,"the note stays clear of the message box");
-  box.top = box.height = 0; // Settings, or setup
+  assert.equal(note.hidden,false);
+  assert.equal(global.hidden,true);
+  ui.state.page="settings";
   ui.toast("Saved");
-  assert.equal(note.style.bottom,"");
+  assert.equal(global.hidden,false);
+  assert.equal(note.hidden,true);
 }

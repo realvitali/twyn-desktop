@@ -28,14 +28,15 @@ window.__TAURI__ = {event:{listen:(name,f)=>events[name]=f},core:{invoke:async (
     case "save_draft": chats[a.id].draft=a.draft; return;
     case "send": sent.push(a); return;
     case "stop": return true;
-    case "can_start_tabby": return true;
+    case "can_start_tabby": return !window.reviewFixture;
     case "search_chats": return a.scope===1?[]:[{id:2,title:"Other",turn:0,reply:false,snippet:"Rare phrase"}];
     case "settings": case "look_now": return config;
     case "abilities": return {rules:{},skills:[],blocked:["web_search"]};
     case "list_routines": return {routines:[],activity:[]};
     case "tool_receipts": return ["#1 verified change"];
     case "model_list": return [{id:config.model,label:"Fixture",current:true,installed:true,fits:true}];
-    case "network_servers": return {urls:[]};
+    case "network_servers": return window.reviewFixture ?
+      {urls:["https://fixture.invalid"],saved:"https://fixture.invalid",warning:"Fixture server only."} : {urls:[]};
     case "scene": return {preview:false,lockdown:true};
     case "ui_log": if (!a.message.startsWith("sound:")) faults.push(a.message); return;
     default: return {};
@@ -84,6 +85,15 @@ def journey(page, output):
         page.screenshot(path=output / (name + ".png"), animations="disabled")
 
     expect(box).to_have_attribute("placeholder", "Message Fixture")
+    def notice_position():
+        notice = q("#model-notice").bounding_box()
+        composer = q("#composer").bounding_box()
+        assert abs(notice["x"] + notice["width"]/2 - composer["x"] - composer["width"]/2) < 1
+        assert 4 <= composer["y"] - notice["y"] - notice["height"] <= 10
+        expect(q("#toast")).to_be_hidden()
+        expect(q("#chat-note")).to_be_hidden()
+    notice_position()
+    expect(q(".chat-dock .twyn-words")).not_to_have_text("asleep")
     rows = q(".chat-item")
     expect(rows.first.locator(".when")).to_have_text("5m")
     rows.last.click(button="right")
@@ -119,7 +129,29 @@ def journey(page, output):
     capture("02-confirm")
     click("Cancel")
     assert not page.evaluate("calls.includes('start_tabby')")
+    # A retry can discover a saved network address only after the click.
+    # Never open it automatically on startup, or approve it without consent.
+    page.evaluate("window.reviewFixture=true; state.boot.lockdown=false")
+    click("Wake")
+    page.wait_for_function("calls.includes('retry_setup')")
+    expect(q("#reconnect")).to_be_hidden()
+    expect(q("#model-notice span")).to_have_text("Waking up…")
+    notice_position()
+    capture("02-waking")
+    page.evaluate("events.setup_error({payload:{message:'Review address',review:true}})")
+    allow = page.get_by_role("button", name="Allow for this session")
+    expect(allow).to_be_visible()
+    expect(allow).to_be_disabled()
+    assert not page.evaluate("calls.includes('approve_server')")
+    q(".modal input[type=checkbox]").check()
+    allow.click()
+    page.wait_for_function("calls.filter(c=>c==='retry_setup').length===2")
+    assert page.evaluate("calls.filter(c=>c==='approve_server').length===1")
+    notice_position()
+    expect(q("#reconnect")).to_be_hidden()
+    page.evaluate("window.reviewFixture=false; state.boot.lockdown=true")
     page.evaluate("events.ready({payload:'tabbyapi:fixture'})")
+    expect(q("#model-notice")).to_be_hidden()
     expect(box).to_be_focused()
     expect(q(".status.ready")).to_have_css("clip-path", "inset(50%)")
     expect(q("#page-chat .twyn-glass")).not_to_have_css("filter", "none")

@@ -293,8 +293,9 @@ main { position: relative; min-width: 0; min-height: 0; }
   display: flex; align-items: flex-end; gap: 8px; flex: none;
   margin: 0 max(24px, calc((100% - 760px) / 2)) 0 8px;
 }
+.composer-stack { flex:1; min-width:0; max-width:760px; margin:0 0 10px auto; position:relative; z-index:3; }
 .composer {
-  position: relative; flex: 1; min-width: 0; max-width: 760px; margin: 26px 0 10px auto; border-radius: 22px; display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px;
+  position: relative; min-width: 0; border-radius: 22px; display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px;
 }
 #memory-note {
   position: absolute; bottom: calc(100% + 7px); left: 8px; right: 8px;
@@ -305,11 +306,12 @@ main { position: relative; min-width: 0; min-height: 0; }
 }
 #memory-note.visible { opacity: 1; transition-duration: .2s; }
 #memory-note:empty { transition: none; }
-#model-notice { display:flex; align-items:center; justify-content:center; gap:14px; margin:0 16px; font-size:var(--s); color:var(--dim); }
+#model-notice { display:flex; align-items:center; justify-content:center; gap:10px; margin:0 4px 7px; min-height:28px; font-size:var(--s); color:var(--silver); text-align:center; }
+.composer-stack:has(#memory-note.visible) #model-notice { margin-bottom:30px; }
 #model-advanced { margin: 0 24px 14px; font-size:var(--s); overflow-wrap:anywhere; }
 #model-advanced summary { color:var(--dim); cursor:pointer; }
 .recovery-actions { display:flex; flex-wrap:wrap; gap:6px; }
-#model-notice button { font-size:inherit; padding:7px 14px; flex:none; }
+#model-notice button { font-size:inherit; padding:4px 12px; flex:none; color:var(--ice); }
 #model-notice span { overflow:auto; overflow-wrap:anywhere; max-height:12vh; }
 .composer { z-index:3; cursor:text; }
 .composer:focus-within { border-color:var(--ice); }
@@ -556,8 +558,14 @@ input.volume::-moz-range-thumb { width: 14px; height: 14px; border: none; border
 
 .toast {
   position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 20; border-radius: 999px; padding: 10px 12px 10px 18px;
-  display: flex; align-items: center; gap: 12px; font-size: var(--m); animation: fade-up 0.3s ease; max-width: calc(100% - 40px);
+  display: flex; align-items: center; gap: 12px; font-size: var(--m); animation: fade-in 0.3s ease; max-width: calc(100% - 40px);
 }
+#chat-note {
+  margin:0 4px 8px; color:var(--silver); font-size:var(--s); text-align:center;
+  overflow-wrap:anywhere; max-height:12vh; overflow:auto; animation:fade-in .2s ease;
+}
+.composer-stack:has(#memory-note.visible) #chat-note:has(+ #model-notice[hidden]) { margin-bottom:30px; }
+.chat-dock:has(#chat-note:not([hidden]),#model-notice:not([hidden])) .twyn-words {max-width:var(--body)}
 .toast { pointer-events:none; }
 .toast button { pointer-events:auto; padding: 6px 14px; }
 

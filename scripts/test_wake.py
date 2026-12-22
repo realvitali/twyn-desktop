@@ -73,7 +73,7 @@ def exercise(root, db):
                 break
             # Real keyboard events in both editors. Copy from the search input
             # inside this private X server and verify the exact saved draft.
-            x("mousemove", "--window", w, "80", "236", "click", "1")
+            x("mousemove", "--window", w, "80", "193", "click", "1")
             time.sleep(.4)
             x("type", "--delay", "80", "search")
             x("key", "--delay", "100", "ctrl+a", "ctrl+c", "Escape")

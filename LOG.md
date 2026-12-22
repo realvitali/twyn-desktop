@@ -112,3 +112,7 @@
 2026-12-22 16:42 | Twyn (tests, local) | Switched to another window during a streamed reply and verified it stayed active through completion.
 2026-12-22 16:52 | Twyn (desktop, local) | Styled search and settings dropdowns to retain shared corners on macOS WebKit and named unlabeled controls in journey evidence.
 2026-12-22 16:55 | Twyn (desktop, local) | Preserved chat WebGL frames between paints and kept a stable center glow through rotating glass facets in both renderers.
+2026-12-22 17:12 | Twyn (desktop, local) | Moved Me and Settings below Recent, connection status and Lockdown in the sidebar footer.
+2026-12-22 17:12 | Twyn (desktop, local) | Applied the shared dropdown appearance to Abilities permission selectors on WebKit.
+2026-12-22 17:12 | Twyn (tests, local) | Checked footer placement and updated the keyboard fixture for the new Search position.
+2026-12-22 17:12 | Twyn (tests, local) | Isolated the keyboard fixture session bus from host portal activation to avoid stale document mounts on cleanup.

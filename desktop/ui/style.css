@@ -420,10 +420,10 @@ main { position: relative; min-width: 0; min-height: 0; }
   background: rgba(255,255,255,0.05); border: 1px solid var(--line-strong);
 }
 .new-chat:hover { background: rgba(255,255,255,0.09); box-shadow: 0 0 24px rgba(255,255,255,0.12); }
-.side-links { display: flex; justify-content: center; gap: 20px; margin: 12px 0 20px; }
+.side-links { display: flex; flex:none; justify-content: center; gap: 20px; margin: 12px 0 0; }
 .nav { background: none; border: none; padding: 2px 0; border-radius: 0; color: var(--steel); font-size: var(--s); }
 .nav:hover, .nav.on, .nav[aria-expanded="true"] { color: #fff; background: none; text-shadow: var(--bloom); }
-.recent { margin: 0 6px 6px; color: var(--dim); font-size: var(--s); letter-spacing: .1em; text-transform: uppercase; }
+.recent { margin: 20px 6px 6px; color: var(--dim); font-size: var(--s); letter-spacing: .1em; text-transform: uppercase; }
 .history-search { display:flex; gap:4px; margin:0 4px 8px; }
 .history-search input { flex:1; min-width:0; padding:6px; font-size:var(--s); }
 .history-search select { color:var(--silver); background:transparent; border:none; font:inherit; font-size:var(--s); }

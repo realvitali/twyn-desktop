@@ -84,6 +84,16 @@ if __name__ == "__main__":
         subprocess.run(["cargo", "build", "--locked", "--offline", "-p", "twyn-desktop",
                         "--example", "ready_chat"], check=True)
         with tempfile.TemporaryDirectory() as home:
+            # This private display needs a session bus, but no host services.
+            # Portal activation can otherwise leave a dead FUSE mount at $HOME/doc.
+            bus = Path(home, "session.conf")
+            bus.write_text("""<busconfig>
+              <type>session</type><listen>unix:tmpdir=/tmp</listen>
+              <auth>EXTERNAL</auth>
+              <policy context="default">
+                <allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/>
+              </policy>
+            </busconfig>""")
             env = dict(PATH="/usr/bin:/bin", HOME=home, TWYN_HOME=home, TWYN_TEST_DISPLAY=home,
                        XDG_RUNTIME_DIR=home, XDG_DATA_DIRS="/usr/share", GDK_BACKEND="x11",
                        LANG="C.UTF-8", GIO_USE_VFS="local", WEBKIT_DISABLE_COMPOSITING_MODE="1",
@@ -91,5 +101,5 @@ if __name__ == "__main__":
                        LIBGL_ALWAYS_SOFTWARE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1",
                        NO_AT_BRIDGE="1", GTK_USE_PORTAL="0", GSETTINGS_BACKEND="memory")
             subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1400x900x24",
-                            "dbus-run-session", "--", sys.executable, str(Path(__file__).resolve()), "--private-display"],
+                            "dbus-run-session", f"--config-file={bus}", "--", sys.executable, str(Path(__file__).resolve()), "--private-display"],
                            env=env, check=True)

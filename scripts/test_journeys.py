@@ -86,6 +86,10 @@ def journey(page, output):
         page.screenshot(path=output / (name + ".png"), animations="disabled")
 
     expect(box).to_have_attribute("placeholder", "Message Fixture")
+    sidebar = q("#chats").bounding_box()
+    footer = q("#chats .side-links").bounding_box()
+    assert 0 <= sidebar["y"] + sidebar["height"] - footer["y"] - footer["height"] <= 16
+    assert q(".history-search").bounding_box()["y"] < footer["y"]
     def notice_position():
         notice = q("#model-notice").bounding_box()
         composer = q("#composer").bounding_box()

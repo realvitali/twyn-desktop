@@ -90,3 +90,5 @@
 2026-12-22 14:45 | Twyn (design, local) | Added a separate current/proposed desktop preview, shared edge lighting and corner styles, sample chats and automated control inventories.
 2026-12-22 14:46 | Twyn (design, local) | Marked the first concept rejected, defaulted review to current styling and excluded draft rules from required checks.
 2026-12-22 14:47 | Twyn (design, local) | Replaced gradient treatments in the preview with translucent glass, blurred backdrops and fine rim highlights; checked control corners against shared variables.
+2026-12-22 14:50 | Twyn (desktop, local) | Applied approved glass surfaces, selection lighting and ready glow to desktop, disabling backdrop blur in performance mode.
+2026-12-22 14:50 | Twyn (tests, local) | Made glass control inventories and ready-state checks standard and switched design review to the shipped stylesheet.

@@ -10,14 +10,14 @@ iframe{display:block;width:100%;height:calc(100dvh - 52px);border:0;min-width:76
 <header><strong>◈ &nbsp; Twyn &nbsp; / &nbsp; Design review</strong>
 Sample data · Clear glass
 <select aria-label="Preview screen"><option>Chat</option><option>Settings</option><option>Access</option><option>Models</option><option>Asleep</option></select>
-<button aria-pressed="false">Current</button><button aria-pressed="true">Glass</button>
+<button aria-pressed="false">Previous</button><button aria-pressed="true">Glass</button>
 </header>
 <iframe title="Twyn desktop preview" src="index.html"></iframe>
 <script>
 const frame=document.querySelector("iframe"), menu=document.querySelector("select");
 const buttons=[...document.querySelectorAll("button")];
 buttons.forEach((button,i)=>button.onclick=()=>{
-  frame.contentDocument.querySelector("#concept").media=i?"all":"not all";
+  frame.contentDocument.querySelector('link[href="glass.css"]').media=i?"all":"not all";
   buttons.forEach(b=>b.setAttribute("aria-pressed",b===button));
 });
 menu.onchange=()=>frame.contentWindow.previewScreen(menu.value);

@@ -17,14 +17,13 @@ class Preview(BaseHTTPRequestHandler):
         if name == "fixture.js":
             data = FIXTURE.encode() + (DESIGN/"demo.js").read_bytes()
         else:
-            base = DESIGN if name in ("review.html", "concept.css") else ROOT
+            base = DESIGN if name == "review.html" else ROOT
             file = (base/name).resolve()
             if not file.is_relative_to(base) or not file.is_file():
                 return self.send_error(404)
             data = file.read_bytes()
             if name == "index.html":
-                data = data.replace(b"</head>", b'<script src="fixture.js"></script>'
-                                    b'<link id="concept" rel="stylesheet" href="concept.css"></head>')
+                data = data.replace(b"</head>", b'<script src="fixture.js"></script></head>')
         self.send_response(200)
         self.send_header("Content-Type", mimetypes.guess_type(name)[0] or "application/octet-stream")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; "

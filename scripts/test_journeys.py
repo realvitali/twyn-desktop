@@ -52,7 +52,7 @@ def serve(route):
     route.fulfill(path=path)
 
 
-def journey(page, output, concept=False):
+def journey(page, output):
     q = page.locator
     box = q("#message")
     errors = []
@@ -60,8 +60,6 @@ def journey(page, output, concept=False):
     page.route("**/*", serve)
     page.add_init_script(FIXTURE)
     page.goto("http://fixture.invalid/index.html")
-    if concept:
-        page.add_style_tag(path=Path(__file__).parent/"preview/concept.css")
     inventory = {}
 
     def click(label):
@@ -71,17 +69,17 @@ def journey(page, output, concept=False):
         assert not errors, errors
         assert not page.evaluate("faults"), page.evaluate("faults")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        if concept:
-            controls = page.locator("button:visible,input:visible,select:visible,textarea:visible").evaluate_all("""
-              els=>els.filter(e=>e.type!=='range').map(e=>({
-                control:e.id||e.className||e.innerText, radius:getComputedStyle(e).borderTopLeftRadius
-              }))""")
-            inventory[name] = controls
-            (output/"controls.json").write_text(json.dumps(inventory, indent=2))
-            expected = page.evaluate("""['--control','--surface'].map(name=>
-              getComputedStyle(document.documentElement).getPropertyValue(name).trim())""")
-            unexpected = [c for c in controls if c["radius"] not in ["0px",*expected]]
-            assert not unexpected, unexpected
+        controls = page.locator("button:visible,input:visible,select:visible,textarea:visible").evaluate_all("""
+          els=>els.filter(e=>e.type!=='range').map(e=>({
+            control:e.id||e.className||e.innerText, radius:getComputedStyle(e).borderTopLeftRadius
+          }))""")
+        inventory[name] = controls
+        (output/"controls.json").write_text(json.dumps(inventory, indent=2))
+        expected = page.evaluate("""['--control','--surface'].map(name=>
+          getComputedStyle(document.documentElement).getPropertyValue(name).trim())""")
+        assert expected == ["9px", "14px"], expected
+        unexpected = [c for c in controls if c["radius"] not in ["0px",*expected]]
+        assert not unexpected, unexpected
         page.screenshot(path=output / (name + ".png"), animations="disabled")
 
     box.click()
@@ -98,6 +96,9 @@ def journey(page, output, concept=False):
     assert not page.evaluate("calls.includes('start_tabby')")
     page.evaluate("events.ready({payload:'tabbyapi:fixture'})")
     expect(box).to_be_focused()
+    expect(q(".status.ready")).to_have_css("clip-path", "inset(50%)")
+    expect(q("#page-chat .twyn-glass")).not_to_have_css("filter", "none")
+    capture("02-ready")
     page.keyboard.type(" again")
     box.press("Enter")
     page.wait_for_function("sent.length===1")
@@ -171,7 +172,6 @@ def main():
         raise RuntimeError("Journey checks require assertions")
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("--concept", action="store_true")
     parser.add_argument("--browser", choices=["chromium", "webkit"], default="chromium")
     args = parser.parse_args()
     with sync_playwright() as pw:
@@ -188,7 +188,7 @@ def main():
             page = context.new_page()
             page.set_default_timeout(8000)
             try:
-                journey(page, dest, args.concept)
+                journey(page, dest)
                 print(dest.name, "passed", flush=True)
             except Exception:
                 page.screenshot(path=dest / "failure.png", timeout=3000)

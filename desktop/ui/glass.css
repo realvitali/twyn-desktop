@@ -1,4 +1,4 @@
-/* Review only. Share the active history row's short edge light across selections. */
+/* Shared desktop surfaces and the short edge light from the active history row. */
 :root {
   --control:9px; --surface:14px; --radius:var(--surface); --edge:#edfaff;
   --rim:inset 0 1px 0 #ffffff30,inset 1px 0 0 #ffffff0b,inset 0 -1px 0 #ffffff16,
@@ -37,5 +37,9 @@ body :is(.new-chat,button.primary,.send,.row-set button:not(.link,.danger,.switc
 body .icon svg {stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
 body .composer.glass:focus-within {border-color:#cfeaff38;box-shadow:var(--rim),inset 0 -1px #d6efff38}
 body .status.ready {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-body:has(.status.ready) .twyn-glass {filter:drop-shadow(0 0 10px #8edfff85)}
+body:has(.status.ready) #page-chat .twyn-glass {filter:drop-shadow(0 0 10px #8edfff85)}
 body:has(.status.ready) .brand .mark {color:var(--edge);text-shadow:0 0 12px #8edfff}
+body.lite :is(button,select,.side,.glass,.model-row,.msg.user,.power,.toast,dialog.choice,.chat-item) {
+  backdrop-filter:none; -webkit-backdrop-filter:none;
+}
+body.lite :is(.side,.glass,#debug,dialog.choice) {background:#101216f5}

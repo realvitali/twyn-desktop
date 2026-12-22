@@ -77,6 +77,33 @@ pub fn restore() {
     }
 }
 
+#[tauri::command]
+pub async fn can_start_tabby(t: State<'_, Arc<Twyn>>) -> Res<bool> {
+    if !cfg!(target_os = "linux") || servers::app_of(&t.model()) != Some("TabbyAPI") || t.ready() {
+        return Ok(false);
+    }
+    let mut command = tokio::process::Command::new("/usr/bin/systemctl");
+    command
+        .args([
+            "--user",
+            "--no-ask-password",
+            "show",
+            SERVER,
+            "--property=LoadState,ActiveState",
+        ])
+        .kill_on_drop(true);
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(2), command.output()).await
+    else {
+        return Ok(false);
+    };
+    let status = String::from_utf8_lossy(&output.stdout);
+    Ok(output.status.success()
+        && status.lines().any(|s| s == "LoadState=loaded")
+        && status
+            .lines()
+            .any(|s| matches!(s, "ActiveState=inactive" | "ActiveState=failed")))
+}
+
 /// Only an explicit desktop confirmation can start the fixed, per-user unit.
 #[tauri::command]
 pub async fn start_tabby(
@@ -85,20 +112,18 @@ pub async fn start_tabby(
     lock: State<'_, crate::Lock>,
 ) -> Res<()> {
     lock.require_active()?;
-    twyn::lockdown::require_online().map_err(text)?;
-    if !cfg!(target_os = "linux") || servers::app_of(&t.model()) != Some("TabbyAPI") || t.ready() {
+    if !cfg!(target_os = "linux")
+        || !twyn::lockdown::model_allowed(&t.model())
+        || servers::app_of(&t.model()) != Some("TabbyAPI")
+        || t.ready()
+    {
         return Err("Start the selected model in its own app, then reconnect.".into());
     }
     let mut command = tokio::process::Command::new("/usr/bin/systemctl");
     command
         .args(["--user", "--no-ask-password", "--no-block", "start", SERVER])
         .kill_on_drop(true);
-    let result = twyn::lockdown::online(tokio::time::timeout(
-        Duration::from_secs(5),
-        command.output(),
-    ))
-    .await
-    .map_err(text)?;
+    let result = tokio::time::timeout(Duration::from_secs(5), command.output()).await;
     if !matches!(result, Ok(Ok(output)) if output.status.success()) {
         return Err("Couldn't start the TabbyAPI user service. Start TabbyAPI manually, then choose Reconnect or set its local port.".into());
     }
@@ -109,7 +134,7 @@ pub async fn start_tabby(
 #[tauri::command]
 pub async fn capacity(t: State<'_, Arc<Twyn>>, id: String) -> Res<Value> {
     if !twyn::lockdown::model_allowed(&id) {
-        return Err("Lockdown requires an installed Twyn model.".into());
+        return Err("Lockdown requires a local model.".into());
     }
     // The old local server will be dropped before the next preflight. Don't
     // block a switch on memory Twyn itself is about to release.

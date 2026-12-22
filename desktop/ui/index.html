@@ -86,14 +86,7 @@
         <div class="messages" aria-live="polite"></div>
         <div id="model-notice" hidden>
           <span role="status"></span>
-          <div class="recovery-actions">
-            <button type="button" class="link" id="model-details">Details</button>
-            <button type="button" id="reconnect">Reconnect</button>
-            <button type="button" id="start-tabby" hidden>Start TabbyAPI</button>
-            <button type="button" id="local-port" hidden>Local port…</button>
-            <button type="button" id="leave-lockdown" hidden>Turn off Lockdown…</button>
-            <button type="button" id="choose-model">Models</button>
-          </div>
+          <button type="button" id="reconnect" class="primary">Wake Twyn</button>
         </div>
         <div class="chat-dock">
           <canvas class="twyn-glass" aria-hidden="true"></canvas>
@@ -112,6 +105,17 @@
       <div class="page" id="page-settings" hidden></div>
       <div class="page" id="page-models" hidden>
         <header><button class="icon" id="models-back" title="Back (Esc)" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg></button><h2>Models</h2><p class="dim">Smallest first. Twyn marks the ones that fit this computer.</p></header>
+        <details id="model-advanced">
+          <summary>Advanced settings</summary>
+          <p class="dim" id="connection-info"></p>
+          <div class="recovery-actions">
+            <button type="button" id="model-details" hidden>Details</button>
+            <button type="button" id="start-tabby" hidden>Start TabbyAPI</button>
+            <button type="button" id="local-port" hidden>Local port…</button>
+            <button type="button" id="leave-lockdown" hidden>Turn off Lockdown…</button>
+            <span id="network-options"></span>
+          </div>
+        </details>
         <div class="model-list"></div>
       </div>
     </main>

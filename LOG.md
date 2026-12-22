@@ -77,3 +77,7 @@
 2026-12-22 09:36 | Twyn (models, local) | Retried unavailable local providers, checked a selected TabbyAPI model on port 5001 and added verified custom loopback ports without expanding network trust.
 2026-12-22 09:36 | Twyn (desktop, local) | Added chat recovery controls, explicit Linux user-service startup, Lockdown guidance and offline model rows; bounded waits and preserved unsent drafts.
 2026-12-22 09:36 | Twyn (tests, local) | Covered offline recovery controls and cancellation; tested delayed TabbyAPI startup, manual sending, restart and three layouts with simulated services.
+2026-12-22 14:22 | Twyn (models, local) | Allowed verified, loaded loopback models in Lockdown, checked provider status before inference and kept network servers and cloud models blocked.
+2026-12-22 14:22 | Twyn (desktop, local) | Kept local Worldpapers available, simplified recovery to Wake Twyn, moved technical options into Models and restored composer focus after reconnecting.
+2026-12-22 14:22 | Twyn (tests, local) | Extended native keyboard, provider, desktop and terminal checks for waking, local inference and cloud metadata; documented Lockdown limits.
+2026-12-22 14:23 | Twyn (desktop, local) | Return to sleep and retry when a connected server no longer verifies the selected model as local.

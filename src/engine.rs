@@ -729,7 +729,10 @@ pub async fn prepare(
 ) -> Result<Prepared> {
     use crate::{models, persona, servers};
     if let Some(app) = servers::app_of(model_id) {
-        crate::lockdown::require_online().context("Lockdown requires an installed Twyn model")?;
+        anyhow::ensure!(
+            crate::lockdown::model_allowed(model_id),
+            "Lockdown blocks cloud models."
+        );
         servers::detect(http).await;
         let (f, woke_in) = if let Some(f) = servers::get(model_id) {
             (f, None)
@@ -744,6 +747,10 @@ pub async fn prepare(
             )
         };
         servers::require_allowed(&f.url)?;
+        anyhow::ensure!(
+            !crate::lockdown::enabled() || (f.local && f.loaded),
+            "Lockdown requires a loaded local model."
+        );
         persona::set_active(&f.id);
         let server = Server::external(&f.url, &f.api_model, &f.id, f.app, f.context);
         return Ok(Prepared {
@@ -804,7 +811,8 @@ async fn wake(
             continue;
         }
         let started = std::time::Instant::now();
-        let answer = crate::lockdown::online(
+        let answer = crate::servers::model_io(
+            &url,
             http.get(format!("{url}/v1/models"))
                 .timeout(Duration::from_secs(300))
                 .send(),

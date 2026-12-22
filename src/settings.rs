@@ -268,7 +268,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let col = centered(area, 64);
     if let Some(on) = s.lock_confirm {
         let message = if on {
-            "Turn on Lockdown?\n\nOnly installed Twyn models and engines can run. Web search, Worldpapers, external servers, updates, file and shell tools and routines will pause."
+            "Turn on Lockdown?\n\nLocal models and the Worldpapers HUD stay available. Cloud models, network servers, web search, updates, file and shell tools and routines will pause. Only use local servers you trust to stay offline."
         } else {
             "Turn off Lockdown?\n\nTwyn can connect to the network again. Saved tools, routines and automatic update preferences will resume."
         };
@@ -282,7 +282,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let name = persona::name(&app.model).unwrap_or_else(|| "Twyn".into());
     let value = |row: Row| -> String {
         match row {
-            Row::Lockdown if app.locked => "on · offline, installed models only".into(),
+            Row::Lockdown if app.locked => "on · local models only".into(),
             Row::Lockdown => "off · Enter to go offline".into(),
             Row::Research | Row::AutoMode | Row::AutoUpdate | Row::Update | Row::Feedback
                 if app.locked =>

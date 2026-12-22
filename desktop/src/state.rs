@@ -239,7 +239,7 @@ impl Twyn {
     /// Switch to a model (downloading it if needed) and get it ready.
     pub fn use_model(self: &Arc<Self>, app: &AppHandle, id: &str) -> Result<()> {
         if !lockdown::model_allowed(id) {
-            bail!("Lockdown requires an installed Twyn model.");
+            bail!("Lockdown requires a local model.");
         }
         if self.running() {
             bail!("Finish this answer before changing models.")
@@ -475,10 +475,7 @@ impl Twyn {
         turn: u64,
     ) -> Result<()> {
         if !lockdown::model_allowed(&self.model()) {
-            bail!("Lockdown is on. Choose an installed Twyn model in Settings.");
-        }
-        if hud.is_some() {
-            lockdown::require_online()?;
+            bail!("Lockdown is on. Choose a local model in Models.");
         }
         let mut run = hold(&self.run);
         if run.as_ref().is_some_and(|(_, _, t)| !t.is_finished()) {
@@ -511,6 +508,12 @@ impl Twyn {
                 .answer(chat, thread, said.clone(), &emit, window.clone())
                 .await
             {
+                if e.is::<twyn::servers::LocalModelUnavailable>() {
+                    *hold(&me.engine) = None;
+                    me.endpoint.send_replace(None);
+                    *hold(&me.asleep_since) = Some(std::time::Instant::now());
+                    let _ = window.emit("asleep", e.to_string());
+                }
                 log_error(&e);
                 emit(RunEvent::Failed {
                     message: format!("{e:#}"),

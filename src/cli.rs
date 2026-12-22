@@ -80,7 +80,7 @@ pub async fn ask(args: &[String]) -> Result<()> {
         .context("No model set up yet. Open Twyn once to choose one.")?;
     anyhow::ensure!(
         twyn::lockdown::model_allowed(&id),
-        "Lockdown requires a locally installed Twyn model."
+        "Lockdown requires a local model."
     );
     let hints = crate::store::hints(&db, &id);
     // A server chooses its own hardware. Only size engines we start ourselves.

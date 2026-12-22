@@ -592,13 +592,13 @@ impl App {
             }
         }
         if self.locked {
-            rows.retain(|r| r.installed && servers::app_of(&r.id).is_none());
+            rows.retain(|r| r.installed && lockdown::model_allowed(&r.id));
         }
         rows
     }
     fn use_model(&mut self, http: &reqwest::Client, id: &str) -> Result<()> {
         if !lockdown::model_allowed(id) {
-            self.note = "Lockdown requires an installed Twyn model".into();
+            self.note = "Lockdown requires a local model".into();
             return Ok(());
         }
         if self.model != id {
@@ -723,7 +723,8 @@ impl App {
         if self.locked {
             self.models.retain(|m| servers::app_of(&m.name).is_none());
         }
-        if !self.models.iter().any(|m| m.name == self.model) && servers::get(&self.model).is_none()
+        if !self.models.iter().any(|m| m.name == self.model)
+            && servers::app_of(&self.model).is_none()
         {
             self.model = self
                 .models
@@ -744,7 +745,7 @@ impl App {
     /// Start (or restart) the engine with the chosen model, downloading whatever is missing.
     fn ensure_engine(&mut self, http: &reqwest::Client) {
         if !lockdown::model_allowed(&self.model) {
-            self.status = "Lockdown needs an installed Twyn model and engine. See Settings.".into();
+            self.status = "Lockdown needs a local model. See Models.".into();
             self.run = None;
             return;
         }
@@ -1198,11 +1199,9 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             if matches!(app.screen, Screen::Onboard | Screen::Models { .. }) {
                 app.go_home()?;
             }
-            if !locked {
-                servers::remember(store::known_servers(&app.db));
-                servers::detect(&http).await;
-                app.model = store::get(&app.db, "model").unwrap_or_default();
-            }
+            servers::remember(store::known_servers(&app.db));
+            servers::detect(&http).await;
+            app.model = store::get(&app.db, "model").unwrap_or_default();
             app.refresh(&http);
         }
         app.update()?;
@@ -2112,10 +2111,8 @@ async fn main() -> Result<()> {
         db.execute("INSERT OR REPLACE INTO kv VALUES('theme', ?)", [&theme])?;
     }
     // Models the user already runs elsewhere (TabbyAPI, Ollama, LM Studio) can be used as is.
-    if !lockdown::enabled() {
-        servers::remember(store::known_servers(&db));
-        servers::detect(&local::client()?).await;
-    }
+    servers::remember(store::known_servers(&db));
+    servers::detect(&local::client()?).await;
     let mut app = load(db)?;
     if args.iter().any(|a| a == "--debug") && app.onboard.is_none() {
         app.new_chat()?;

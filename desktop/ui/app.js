@@ -56,20 +56,24 @@ function downloaded(done, total, from) {
 
 // The chosen model's server isn't answering (Twyn keeps knocking and connects when it's back).
 listen("asleep", ({ payload }) => {
-  state.engine = { status: "asleep", stage: "", percent: null, error: payload };
+  state.engine = { status: "asleep", stage: "", percent: null, error: payload, attempted:state.engine.attempted };
   showEngine();
 });
 listen("ready", ({ payload }) => {
+  const resume = document.activeElement === $("#reconnect") ||
+    (document.activeElement === document.body && ["asleep","error","loading"].includes(state.engine.status));
   if (state.boot) state.boot.model = payload;
   state.engine = { status: "ready", stage: "", percent: 100, error: "", model: payload };
   showEngine();
+  if (resume && state.page === "chat" && !state.ask && !$(".modal:not([hidden])"))
+    $("#message").focus({preventScroll:true});
   // A different model can mean a different body.
   if (!$("#app").hidden) invoke("look_now").then(showLook);
   if (state.page === "models") renderModels();
   if (state.running) act("thinking", "thinking…");
 });
 listen("setup_error", ({ payload }) => {
-  state.engine = { status: "error", stage: "", percent: null, error: payload.message || payload, review: payload.review };
+  state.engine = { status: "error", stage: "", percent: null, error: payload.message || payload, review: payload.review, attempted:state.engine.attempted };
   showEngine();
 });
 
@@ -81,7 +85,7 @@ async function showSetupError() {
   try { await setupProblem(state.engine.error); }
   finally { showingProblem = false; }
 }
-$(".status").onclick = $("#model-notice button").onclick = showSetupError;
+$(".status").onclick = $("#model-details").onclick = showSetupError;
 
 function showEngine() {
   const e = state.engine;
@@ -92,22 +96,24 @@ function showEngine() {
   const offline = ["error","asleep"].includes(e.status);
   const served = /^(tabbyapi|ollama|lmstudio):/.test(state.boot?.model || "");
   status.disabled = !offline && !missing;
-  status.title = e.error || "";
+  status.title = offline ? "Connection details" : "";
   $("#model-notice").hidden = !offline && !missing;
   $("#model-notice span").textContent = missing
-    ? state.boot.lockdown ? "Lockdown blocks server models. Choose an installed Twyn model or turn off Lockdown to reconnect." : "Choose a model to start chatting."
-    : e.error + (e.status === "asleep" || e.review ? " Retrying locally every few seconds." : "");
+    ? "Choose a local model to start chatting."
+    : offline && e.attempted && served ? `Open ${{tabbyapi:"TabbyAPI",ollama:"Ollama",lmstudio:"LM Studio"}[state.boot.model.split(":")[0]]} and load your model. Twyn will reconnect.`
+    : offline && e.attempted ? "Twyn couldn’t start. Check Models for help."
+    : "Twyn is asleep. You can still type.";
+  $("#connection-info").textContent = e.error || state.boot?.model_label || "";
   $("#model-details").hidden = !offline || missing;
   $("#model-details").textContent = e.review ? "Review server…" : "Details";
-  $("#reconnect").hidden = !!missing;
-  $("#local-port").hidden = !served || state.boot?.lockdown;
-  $("#start-tabby").hidden = !state.boot?.user_services || state.boot?.lockdown || !state.boot?.model?.startsWith("tabbyapi:");
+  if (!$("#reconnect").disabled) $("#reconnect").textContent = missing ? "Choose a model" : "Wake Twyn";
+  $("#local-port").hidden = !served || !offline;
+  $("#start-tabby").hidden = !offline || !state.boot?.user_services || !state.boot?.model?.startsWith("tabbyapi:");
   $("#leave-lockdown").hidden = !state.boot?.lockdown;
   $(".status-text").textContent =
     missing ? "Choose a model" :
     e.status === "ready" ? "ready" :
-    e.status === "error" ? "Model offline · Details" :
-    e.status === "asleep" ? "Model offline · Details" :
+    offline ? "asleep" :
     e.status === "loading" ? `${e.stage.toLowerCase()}${e.percent != null ? ` ${e.percent}%` : "…"}` : "";
   // The body rests the way the engine really is, and its words say so.
   resting();
@@ -130,19 +136,32 @@ async function reconnect(command = "retry_setup", args = {}) {
   const btn = $("#reconnect");
   if (btn.disabled) return;
   btn.disabled = true;
-  btn.textContent = "Checking…";
+  btn.textContent = "Waking…";
+  state.engine.attempted = true;
   try {
     await invoke(command, args);
-    if (!awake()) toast(command === "start_tabby" ? "Start requested. Waiting for TabbyAPI…" : "Checking the selected model…");
+    if (!awake()) toast("Waking Twyn…");
   } catch (e) { toast(String(e), 8000); }
-  finally { btn.disabled = false; btn.textContent = "Reconnect"; }
+  finally { btn.disabled = false; btn.textContent = "Wake Twyn"; }
 }
 
-$("#reconnect").onclick = () => reconnect();
-$("#choose-model").onclick = () => openPage("models");
+$("#reconnect").onclick = async () => {
+  if (!state.boot.model) return openPage("models");
+  focusChat();
+  if (!$("#start-tabby").hidden && await invoke("can_start_tabby").catch(()=>false) && !awake())
+    await $("#start-tabby").onclick();
+  else if (state.engine.review && !state.boot.lockdown) {
+    const info = await invoke("network_servers").catch(()=>null);
+    if (!awake() && info?.saved && info.urls.includes(info.saved)) await reviewServer(info.saved, info.warning);
+    else if (!awake()) await reconnect();
+  }
+  else await reconnect();
+  if (state.page === "chat" && !state.ask && document.activeElement === document.body)
+    focusChat();
+};
 $("#leave-lockdown").onclick = () => changeLockdown(false);
 $("#start-tabby").onclick = async () => {
-  if (await confirmDialog("Start TabbyAPI?", "Start tabbyapi.service for your Linux user? It may load a model into GPU memory and listen on the addresses in its configuration. No administrator password is needed.", "Start TabbyAPI"))
+  if (await confirmDialog("Wake your local model?", "Twyn can start TabbyAPI on this computer. It may use graphics memory and accept connections according to your TabbyAPI settings.", "Start"))
     await reconnect("start_tabby");
 };
 $("#local-port").onclick = async () => {
@@ -377,9 +396,8 @@ function applyPolicy(boot) {
 $("#lockdown-status").onclick = () => openPage("settings","Access");
 
 async function changeLockdown(on) {
-  const served = /^(tabbyapi|ollama|lmstudio):/i.test(state.boot.model);
   const message = on
-    ? (served ? "Your current model server will disconnect from Twyn. Chat will need an installed Twyn model and engine. " : "Only installed Twyn models and engines can run. ")+"Web search, Worldpapers, other model servers, downloads, updates, file and terminal tools, and routines will pause."
+    ? "Local models and your Worldpapers HUD stay available. Cloud models, network servers, web search, downloads, updates, file and terminal tools, and routines pause. Only use local model apps you trust to stay offline."
     : "Twyn can access the network again. Saved tools, routines, and update preferences will resume.";
   if (!await confirmDialog(`Turn ${on ? "on" : "off"} Lockdown?`,
       `${message} This applies to both apps and stops current work.`, on ? "Go offline" : "Turn off")) return;
@@ -586,7 +604,7 @@ async function openChat(id, match) {
 async function newChat() {
   if (state.running) return toast("Your twyn is still answering. Stop it first.");
   if (!(await switchChat())) return;
-  if (["error","asleep"].includes(state.engine.status) || !state.boot.model) {
+  if (!awake() || !state.boot.model) {
     renderChat();
     refreshChats();
     $("#message").focus();
@@ -1000,7 +1018,7 @@ async function send() {
   }
   if (!state.boot.model || ["error","asleep"].includes(state.engine.status)) {
     saveDraft();
-    toast(state.boot.model ? "Your message is still here. Reconnect, then send when ready." : "Choose a model first. Your message is still here.", 5000);
+    toast(state.boot.model ? "Your message is still here. Wake Twyn to send it." : "Choose a model first. Your message is still here.", 5000);
     return;
   }
   box.value = "";
@@ -1048,18 +1066,28 @@ function grow() {
 }
 
 $("#composer").onsubmit = (e) => { e.preventDefault(); state.running ? stop() : send(); };
-$("#composer").addEventListener("pointerdown", e => {
-  if (!e.isTrusted || e.button !== 0 || !e.isPrimary || e.target.closest("button")) return;
+function focusChat() {
   const box = $("#message");
-  // The default mouse action on the form padding would blur the textarea again.
-  if (e.target === e.currentTarget) e.preventDefault();
-  // A DOM focus ring can survive a native focus change. Reacquire the webview
-  // even when the textarea is already active. Let normal clicks position the caret.
   box.focus({preventScroll:true});
-  invoke("focus_composer").catch(() => {
+  if (window.mirrorUntil > performance.now()) invoke("release_hud_focus").catch(()=>{});
+  invoke("focus_composer").then(() => {
+    // A click that reactivates a window can blur the field after pointerdown.
+    // Never override another input, approval, text selection or active editor.
+    if (document.activeElement === document.body && state.page === "chat" &&
+        !state.ask && !$(".modal:not([hidden])") && !window.getSelection()?.toString())
+      box.focus({preventScroll:true});
+  }).catch(() => {
     if (!document.hasFocus()) toast("Couldn't focus the chat window.");
   });
+}
+$("#composer").addEventListener("pointerdown", e => {
+  if (!e.isTrusted || e.button !== 0 || !e.isPrimary || e.target.closest("button")) return;
+  if (e.target === e.currentTarget) e.preventDefault();
+  focusChat();
 }, true);
+$("#composer").addEventListener("click", e => {
+  if (e.isTrusted && !e.target.closest("button") && document.activeElement !== $("#message")) focusChat();
+});
 $("#message").addEventListener("input", () => {
   grow();
   clearTimeout(draftTimer);
@@ -1430,7 +1458,7 @@ async function renderSettings(category=settingsCategory) {
     settingRow("Web research",depthText,depth),
     ],
     Access: [
-    settingRow("Lockdown", locked ? "Offline in both apps. Only installed Twyn models can run. Web search, Worldpapers, updates, file and terminal tools, and routines are paused." : "Keep both apps offline. Use installed Twyn models only.", lock),
+    settingRow("Lockdown", locked ? "Local models and the Worldpapers HUD stay available. Cloud models, network servers and online features are paused." : "Keep Twyn on this computer. Use local models only.", lock),
     settingRow("Permissions", "Safe asks before commands and writes. Auto runs supported commands and saves files. Unsafe also allows single-file deletion on Unix. Private data, administrator actions, complex commands and Ask rules still require approval.", mode),
     settingRow("Abilities", "Choose which tools your twyn can use.", h("button",{onclick:()=>openDrawer("abilities")},"Manage")),
     settingRow("Tool activity", "Latest 30 requests across chats, grouped by run ID. Includes interrupted actions.", review),
@@ -1624,9 +1652,10 @@ async function renderModels() {
   const rows = await invoke("model_list");
   const network = await networkButton(renderModels);
   $("#page-models header p").textContent = state.boot.lockdown
-    ? (rows.length ? "Lockdown · installed Twyn models only." : "No installed models. Turn off Lockdown in Settings to download a model and engine.")
+    ? (rows.length ? "Lockdown · local models only." : "Load a model in a local app or turn off Lockdown to download one.")
     : "Smallest first. Twyn marks the ones that fit this computer.";
-  $("#page-models .model-list").replaceChildren(...(network ? [network] : []), ...rows.map((r) => modelRow(r, async () => {
+  $("#network-options").replaceChildren(...(network ? [network] : []));
+  $("#page-models .model-list").replaceChildren(...rows.map((r) => modelRow(r, async () => {
     try {
       const selected = await checkCapacity(r);
       if (!selected) return;

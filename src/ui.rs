@@ -1655,7 +1655,7 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
         },
     );
     let hint = if app.locked {
-        "Lockdown · Enter use installed model · Del remove · Esc back"
+        "Lockdown · Enter use local model · Del remove · Esc back"
     } else if app.download.is_some() {
         "↑↓ choose · C cancel download · T test · Del remove · Esc back"
     } else {

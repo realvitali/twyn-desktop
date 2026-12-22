@@ -40,6 +40,9 @@ impl Endpoint {
         tokio::time::timeout(GENERATION_LIMIT, async {
             if crate::engine::managed(self) {
                 work(direct_client()?).await
+            } else if crate::lockdown::enabled() {
+                crate::servers::verify_offline(&self.url, &self.model).await?;
+                work(direct_client()?).await
             } else {
                 crate::lockdown::require_online()?;
                 crate::servers::require_allowed(&self.url)?;

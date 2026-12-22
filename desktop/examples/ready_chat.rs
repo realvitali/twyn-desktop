@@ -7,8 +7,7 @@ use tauri::Emitter;
 #[tauri::command]
 async fn boot(window: tauri::WebviewWindow) -> Value {
     eprintln!("Fixture boot");
-    window.emit("ready", "fixture").unwrap();
-    eprintln!("Fixture ready emitted");
+    window.emit("asleep", "Waiting for fixture").unwrap();
     look_now()
 }
 
@@ -27,6 +26,8 @@ fn chats() -> Value {
 #[tauri::command]
 fn open_chat(window: tauri::WebviewWindow) -> Value {
     eprintln!("Opening fixture chat");
+    window.emit("ready", "fixture").unwrap();
+    eprintln!("Fixture ready emitted");
     window
         .eval(
             r#"

@@ -90,7 +90,73 @@ pub(crate) fn forget() {
 }
 
 pub(crate) fn allowed(url: &str) -> bool {
-    is_local(url) || APPROVED.lock().is_ok_and(|a| approved_origin(url, &a))
+    is_local(url)
+        || (!crate::lockdown::enabled() && APPROVED.lock().is_ok_and(|a| approved_origin(url, &a)))
+}
+
+/// Only for model requests made with the proxy-free, no-redirect client.
+pub(crate) async fn model_io<F: Future>(url: &str, work: F) -> anyhow::Result<F::Output> {
+    if is_local(url) {
+        Ok(work.await)
+    } else {
+        require_allowed(url)?;
+        crate::lockdown::online(work).await
+    }
+}
+
+pub(crate) fn local_model_name(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    !name.is_empty() && !name.contains("cloud") && !name.contains("://")
+}
+
+fn remote_model(m: &Value) -> bool {
+    [
+        "remote_host",
+        "remote_model",
+        "remote",
+        "cloud",
+        "is_remote",
+        "is_cloud",
+    ]
+    .iter()
+    .any(|key| {
+        let value = &m[key];
+        !value.is_null() && value != false && value != ""
+    }) || ["type", "source", "provider", "owned_by"]
+        .iter()
+        .any(|key| {
+            m[key].as_str().is_some_and(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "cloud" | "remote" | "ollama.com" | "ollama-cloud"
+                )
+            })
+        })
+}
+
+#[derive(Debug)]
+pub struct LocalModelUnavailable;
+
+impl std::fmt::Display for LocalModelUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lockdown couldn't verify this model is running locally. Load a local model to continue.")
+    }
+}
+
+impl std::error::Error for LocalModelUnavailable {}
+
+/// Recheck the selected model before sharing chat content. A local port alone
+/// isn't evidence of a loaded model, and a server can change after discovery.
+pub(crate) async fn verify_offline(url: &str, name: &str) -> anyhow::Result<()> {
+    let found = found()
+        .into_iter()
+        .find(|f| f.url == url && f.api_model == name && f.local && f.loaded);
+    if let Some(f) = found
+        && confirm_local(url, &f.id, f.app).await.is_some()
+    {
+        return Ok(());
+    }
+    Err(LocalModelUnavailable.into())
 }
 
 fn approved_origin(url: &str, approvals: &[String]) -> bool {
@@ -167,9 +233,6 @@ pub fn remember(known: Vec<(String, String)>) {
 
 /// Remembered addresses for one app.
 pub fn known_for(app: &str) -> Vec<String> {
-    if crate::lockdown::enabled() {
-        return vec![];
-    }
     KNOWN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -240,7 +303,7 @@ pub(crate) async fn reconnect_local(id: &str) -> Option<Found> {
 }
 
 fn cache_local(found: Found) -> Option<Found> {
-    if crate::lockdown::enabled() {
+    if !found.local || !found.loaded {
         return None;
     }
     let mut models = FOUND.lock().unwrap_or_else(|e| e.into_inner());
@@ -251,7 +314,6 @@ fn cache_local(found: Found) -> Option<Found> {
 
 /// Explicit, user-entered port. Never accept a hostname, URL, or redirect.
 pub async fn check_local_port(id: &str, port: u16) -> anyhow::Result<Found> {
-    crate::lockdown::require_online()?;
     anyhow::ensure!(
         port >= 1024 && std::env::var_os("TWYN_OLLAMA_ONLY").is_none(),
         "Choose a local model port from 1024 to 65535."
@@ -283,7 +345,7 @@ async fn confirm_local(url: &str, id: &str, app: &'static str) -> Option<Found> 
     }
     let name = id.split_once(':')?.1;
     let http = crate::local::direct_client().ok()?;
-    crate::lockdown::online(async {
+    model_io(url, async {
         let v: Value = http
             .get(format!("{url}/v1/models"))
             .timeout(Duration::from_secs(3))
@@ -349,10 +411,12 @@ async fn local_recovery_requires_matching_model_and_provider_status() {
                 .as_slice()
             {
                 ["GET", "/v1/models"] => {
-                    r#"{"data":[{"id":"custom","context_length":16384},{"id":"other"}]}"#
+                    r#"{"data":[{"id":"custom","context_length":16384},{"id":"other"},{"id":"hosted"},{"id":"alias","cloud":true}]}"#
                 }
                 ["GET", "/v1/model"] => r#"{"id":"custom"}"#,
-                ["GET", "/api/ps"] => r#"{"models":[{"name":"custom"}]}"#,
+                ["GET", "/api/ps"] => {
+                    r#"{"models":[{"name":"custom"},{"name":"hosted","remote_host":"https://example.invalid"},{"name":"alias"}]}"#
+                }
                 ["GET", "/api/v0/models"] => r#"{"data":[{"id":"custom","state":"loaded"}]}"#,
                 _ => panic!("Unexpected recovery request"),
             };
@@ -384,6 +448,9 @@ async fn local_recovery_requires_matching_model_and_provider_status() {
                 .await
                 .is_none()
         );
+    }
+    for id in ["ollama:hosted", "ollama:alias"] {
+        assert!(confirm_local(&url, id, "Ollama").await.is_none());
     }
     server.abort();
 }
@@ -417,7 +484,8 @@ pub async fn answers(_http: &Client, url: &str) -> bool {
     let Ok(http) = crate::local::direct_client() else {
         return false;
     };
-    crate::lockdown::online(
+    model_io(
+        url,
         http.get(format!("{url}/v1/models"))
             .timeout(Duration::from_millis(1000))
             .send(),
@@ -439,20 +507,24 @@ pub async fn knock(url: &str) -> bool {
         .strip_prefix("localhost:")
         .map_or_else(|| addr.to_owned(), |port| format!("127.0.0.1:{port}"));
     matches!(
-        crate::lockdown::online(tokio::time::timeout(
-            Duration::from_millis(1500),
-            tokio::net::TcpStream::connect(addr)
-        ))
+        model_io(
+            url,
+            tokio::time::timeout(
+                Duration::from_millis(1500),
+                tokio::net::TcpStream::connect(addr)
+            )
+        )
         .await,
         Ok(Ok(Ok(_)))
     )
 }
 
 pub fn found() -> Vec<Found> {
+    let mut models = FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if crate::lockdown::enabled() {
-        return vec![];
+        models.retain(|f| f.local && f.loaded && local_model_name(&f.api_model));
     }
-    FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    models
 }
 
 pub fn get(id: &str) -> Option<Found> {
@@ -490,7 +562,11 @@ fn candidates() -> Vec<(String, &'static str)> {
     ]);
     // The same apps on this computer's other addresses (a server or a waker in front of one
     // may listen only on, say, a Tailscale address).
-    for ip in if_addrs::get_if_addrs().unwrap_or_default() {
+    for ip in (!crate::lockdown::enabled())
+        .then(if_addrs::get_if_addrs)
+        .and_then(Result::ok)
+        .unwrap_or_default()
+    {
         if ip.is_loopback() || !ip.ip().is_ipv4() {
             continue;
         }
@@ -538,9 +614,6 @@ fn candidates() -> Vec<(String, &'static str)> {
 /// Look for running servers and the chat models they offer. Quick: each check gives up
 /// within a second. Only loopback and explicitly approved origins are probed.
 pub async fn detect(_http: &Client) -> Vec<Found> {
-    if crate::lockdown::enabled() {
-        return vec![];
-    }
     // All checks run at once; each gives up within a second.
     let Ok(http) = crate::local::direct_client() else {
         return vec![];
@@ -556,17 +629,20 @@ pub async fn detect(_http: &Client) -> Vec<Found> {
         .filter(|(url, _)| allowed(url))
         .map(|(url, app)| {
             let http = http.clone();
-            tokio::spawn(crate::lockdown::online(async move {
-                let reply = http
-                    .get(format!("{url}/v1/models"))
-                    .timeout(Duration::from_millis(900))
-                    .send()
-                    .await
-                    .ok()?;
-                let v: Value = reply.error_for_status().ok()?.json().await.ok()?;
-                let running = running(&http, &url, app).await;
-                Some((url, app, v, running))
-            }))
+            tokio::spawn(async move {
+                model_io(&url.clone(), async move {
+                    let reply = http
+                        .get(format!("{url}/v1/models"))
+                        .timeout(Duration::from_millis(900))
+                        .send()
+                        .await
+                        .ok()?;
+                    let v: Value = reply.error_for_status().ok()?.json().await.ok()?;
+                    let running = running(&http, &url, app).await;
+                    Some((url, app, v, running))
+                })
+                .await
+            })
         })
         .collect();
     let mut replies = vec![];
@@ -585,7 +661,7 @@ pub async fn detect(_http: &Client) -> Vec<Found> {
         }
     }
     if crate::lockdown::enabled() {
-        return vec![];
+        out.retain(|f| f.local && f.loaded);
     }
     *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = out.clone();
     out
@@ -599,7 +675,8 @@ fn listed_model(
 ) -> Option<Found> {
     let name = m["id"].as_str()?;
     let low = name.to_lowercase();
-    if name.is_empty() || low.contains("embed") || low.contains("cloud") || low.contains("rerank") {
+    if !local_model_name(name) || remote_model(m) || low.contains("embed") || low.contains("rerank")
+    {
         return None;
     }
     Some(Found {
@@ -630,7 +707,7 @@ pub fn best() -> Option<Found> {
 /// The models a server has loaded right now, and whether each sits entirely on the graphics
 /// card. Each app reports it its own way; an app that can't say reports nothing loaded.
 async fn running(http: &Client, url: &str, app: &str) -> Vec<(String, bool)> {
-    if crate::lockdown::enabled() {
+    if !allowed(url) {
         return vec![];
     }
     let get = |path: &str| {
@@ -656,7 +733,11 @@ async fn running(http: &Client, url: &str, app: &str) -> Vec<(String, bool)> {
 }
 
 fn running_from(app: &str, v: &Value) -> Vec<(String, bool)> {
-    let name = |m: &Value, k: &str| m[k].as_str().map(String::from);
+    let name = |m: &Value, k: &str| {
+        m[k].as_str()
+            .filter(|n| local_model_name(n) && !remote_model(m))
+            .map(String::from)
+    };
     match app {
         // TabbyAPI runs ExLlama models, which live on the graphics card.
         "TabbyAPI" => name(v, "id").map(|id| (id, true)).into_iter().collect(),

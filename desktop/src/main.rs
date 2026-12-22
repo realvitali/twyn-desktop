@@ -85,7 +85,7 @@ fn label(id: &str) -> String {
 #[tauri::command]
 async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) -> Res<Boot> {
     // Models the user already runs elsewhere (TabbyAPI, Ollama, LM Studio) can be used as is.
-    if !lockdown::enabled() {
+    if lock.0.is_some() {
         servers::remember(store::known_servers(&t.db()));
         servers::detect(&t.http).await;
     }
@@ -253,7 +253,9 @@ async fn connect_local_port(
         return Err("The selected model changed or is already connected.".into());
     }
     let found = servers::check_local_port(&id, port).await.map_err(text)?;
-    lockdown::require_online().map_err(text)?;
+    if !lockdown::model_allowed(&id) {
+        return Err("Choose a local model first.".into());
+    }
     if t.model() != id || t.ready() {
         return Err("The selected model changed or is already connected.".into());
     }
@@ -385,7 +387,7 @@ fn model_list(t: State<'_, Arc<Twyn>>) -> Vec<ModelRow> {
         }
     }
     if lockdown::enabled() {
-        rows.retain(|r| r.installed && r.served_by.is_none() && servers::app_of(&r.id).is_none());
+        rows.retain(|r| r.installed && lockdown::model_allowed(&r.id));
     }
     rows
 }
@@ -890,6 +892,7 @@ fn main() {
             companion::set_world,
             companion::world_volume,
             companion::mirror_pose,
+            companion::release_hud_focus,
             companion::open_worldpapers,
             abilities,
             preview_ability,
@@ -898,6 +901,7 @@ fn main() {
             resources::capacity,
             resources::pause_tabby,
             resources::start_tabby,
+            resources::can_start_tabby,
             boot,
             intro,
             use_model,

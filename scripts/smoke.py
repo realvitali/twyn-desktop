@@ -21,7 +21,7 @@ def check_fresh(db):
     assert db.execute("SELECT count(*) FROM turn").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM tool_activity").fetchone() == (0,)
 
-def synthetic_reply(cli, env):
+def synthetic_reply(cli, env, locked=False):
     model = "fixture-" + secrets.token_hex(8)
     prompt = "Return the fixture result."
     answer = "Twyn test " + secrets.token_hex(12)
@@ -38,7 +38,7 @@ def synthetic_reply(cli, env):
             if self.endpoint() == "v1/models":
                 body = {"data": [{"id": model}]}
             elif self.endpoint() == "api/ps":
-                body = {"models": []}
+                body = {"models": [{"name": model}]} if locked else {"models": []}
             else:
                 return self.send_error(404)
             self.send_response(200)
@@ -110,6 +110,8 @@ def run(args, home):
     assert missing.returncode != 0 and "requires a model ID" in missing.stderr
     for mode in ("on", "off"):
         assert cli("lockdown", mode) == cli("lockdown", "status") == f"Lockdown: {mode}"
+        if mode == "on":
+            synthetic_reply(cli, env, locked=True)
     synthetic_reply(cli, env)
 
     def launch(first_db=None):

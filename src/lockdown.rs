@@ -59,8 +59,14 @@ pub fn allows_tool(name: &str) -> bool {
 
 pub fn model_allowed(id: &str) -> bool {
     !enabled()
-        || (crate::servers::app_of(id).is_none()
-            && crate::models::installed().iter().any(|m| m.name == id))
+        || if crate::servers::app_of(id).is_some() {
+            // Eligible for discovery only. Preparation and inference verify
+            // the actual loopback address and provider's loaded model.
+            id.split_once(':')
+                .is_some_and(|(_, name)| crate::servers::local_model_name(name))
+        } else {
+            crate::models::installed().iter().any(|m| m.name == id)
+        }
 }
 
 pub fn require_online() -> Result<()> {
@@ -149,7 +155,8 @@ mod tests {
                 .tick(&mut db, None)
                 .await?
         );
-        assert!(!model_allowed("ollama:chat"));
+        assert!(model_allowed("ollama:chat"));
+        assert!(!model_allowed("ollama:chat:cloud"));
         assert!(!model_allowed("uninstalled"));
         fs::create_dir(home.join("models"))?;
         fs::write(home.join("models/local.gguf"), b"fixture")?;
@@ -173,8 +180,14 @@ mod tests {
         .await;
         assert!(output.contains("Lockdown"));
         assert!(!home.join("blocked.txt").exists());
-        assert!(servers::detect(&http).await.is_empty());
-        assert!(servers::reconnect_local("tabbyapi:fixture").await.is_none());
+        assert!(
+            servers::model_io("http://192.0.2.1:5000", async {
+                panic!("network request started")
+            })
+            .await
+            .is_err()
+        );
+        assert!(servers::model_io("http://127.0.0.1:5001", async { true }).await?);
         // Never ask the model to invent current news from an earlier discussion.
         for prompt in [
             "Latest Mars rover news with citations",

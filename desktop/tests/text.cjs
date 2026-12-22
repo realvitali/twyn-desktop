@@ -8,7 +8,7 @@ const abilities = fs.readFileSync(require.resolve("../ui/abilities.js"),"utf8");
 async function startup() {
   const url = "https://fixture.invalid:5001";
   const reason = `Review ${url}`;
-  const nodes = {"#app":{hidden:true},".status":{},"#model-notice button":{},"#message":{value:"follow-up"},".messages":{append:()=>{}}};
+  const nodes = {"#app":{hidden:true},".status":{},"#model-details":{},"#message":{value:"follow-up"},".messages":{append:()=>{}}};
   const events = {}, calls = [];
   let consent = false;
   const ui = {
@@ -33,7 +33,7 @@ async function startup() {
   await ui.enterApp(false);
   await new Promise(setImmediate);
   assert.deepEqual(calls,[],"startup must not open a dialog over the composer");
-  await nodes["#model-notice button"].onclick();
+  await nodes["#model-details"].onclick();
   assert.deepEqual(calls,["network_servers"]);
   consent = true;
   await nodes[".status"].onclick();
@@ -63,12 +63,12 @@ async function recovery() {
   const nodes = {}, calls = [];
   const state = {boot:{model:"tabbyapi:fixture",user_services:true,lockdown:false},engine:{status:"asleep",error:"Not answering"}};
   const $ = name => name === "#naming .setup" || name === "#live .waking" ? null : (nodes[name] ??= {});
-  const ui = {state,$,resting(){},toast(){},awake:()=>false,invoke:async cmd=>calls.push(cmd),
+  const ui = {state,$,resting(){},toast(){},focusChat(){},awake:()=>false,invoke:async cmd=>cmd==="can_start_tabby"?false:calls.push(cmd),
     confirmDialog:async()=>false,changeLockdown:()=>calls.push("lockdown"),openPage:()=>calls.push("models")};
   vm.runInNewContext(app.slice(app.indexOf("function showEngine()"),app.indexOf("// ── First run")),ui);
   ui.showEngine();
   assert.equal($("#model-notice").hidden,false);
-  assert.equal($("#reconnect").hidden,false);
+  assert.equal($("#reconnect").textContent,"Wake Twyn");
   assert.equal($("#start-tabby").hidden,false);
   await $("#start-tabby").onclick();
   assert.deepEqual(calls,[],"decline must not start a service");
@@ -87,7 +87,7 @@ async function recovery() {
   assert.equal($("#leave-lockdown").hidden,false);
   assert.equal($("#start-tabby").hidden,true);
   assert.equal($("#local-port").hidden,true);
-  assert.equal($("#reconnect").hidden,true);
+  assert.equal($("#reconnect").textContent,"Choose a model");
 }
 recovery().catch(e=>{console.error(e);process.exitCode=1;});
 async function setup() {

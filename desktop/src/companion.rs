@@ -27,9 +27,6 @@ fn assets() -> Res<()> {
 
 #[tauri::command]
 pub fn world_volume(volume: f64) -> Res<()> {
-    if twyn::lockdown::enabled() {
-        return Ok(());
-    }
     #[cfg(target_os = "linux")]
     {
         let dir = glib::user_runtime_dir().join("twyn-worldpapers");
@@ -181,10 +178,7 @@ fn hud_directs_settings_changes_to_desktop() {
 #[tauri::command]
 pub fn scene() -> Value {
     let preview = cfg!(debug_assertions) && std::env::var_os("TWYN_PREVIEW").is_some();
-    if twyn::lockdown::enabled() {
-        return json!({"lockdown": true, "preview":preview});
-    }
-    let info = json!({"preview":preview});
+    let info = json!({"preview":preview, "lockdown":twyn::lockdown::enabled()});
     #[cfg(target_os = "linux")]
     let mut info = info;
     #[cfg(target_os = "linux")]
@@ -225,7 +219,6 @@ pub fn scene() -> Value {
 
 #[tauri::command]
 pub fn set_world(window: tauri::WebviewWindow, enable: bool) -> Res<()> {
-    twyn::lockdown::require_online().map_err(text)?;
     #[cfg(target_os = "linux")]
     {
         let settings = cinnamon().ok_or("Open Worldpapers on Cinnamon first.")?;
@@ -293,13 +286,11 @@ pub fn animate(tool: twyn::tools::ToolKind) {
 #[cfg(target_os = "linux")]
 fn notify(name: &str, value: &str) {
     use glib::variant::ToVariant;
-    if twyn::lockdown::enabled()
-        || !cinnamon().is_some_and(|s| {
-            s.strv("enabled-desklets")
-                .iter()
-                .any(|r| r.starts_with("twyn@worldpapers:"))
-        })
-    {
+    if !cinnamon().is_some_and(|s| {
+        s.strv("enabled-desklets")
+            .iter()
+            .any(|r| r.starts_with("twyn@worldpapers:"))
+    }) {
         return;
     }
     if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
@@ -338,7 +329,6 @@ impl<'a> Activity<'a> {
         let stream = chat
             .filter(|_| {
                 question.is_some_and(|q| !q.is_empty())
-                    && !twyn::lockdown::enabled()
                     && cinnamon().is_some_and(|settings| {
                         settings
                             .strv("enabled-desklets")
@@ -363,9 +353,6 @@ impl<'a> Activity<'a> {
         let Some((turn, chat)) = self.stream else {
             return;
         };
-        if twyn::lockdown::enabled() {
-            return;
-        }
         let data = json!({"turn":turn,"chat":chat,"kind":kind,"text":text});
         if self.hud {
             let _ = self.window.emit("hud_stream", data);
@@ -418,6 +405,12 @@ impl Drop for Activity<'_> {
 
 // Only numeric renderer state crosses this channel. The desklet requests
 // frames while mapped; the webview stops publishing when that lease expires.
+#[tauri::command]
+pub fn release_hud_focus() {
+    #[cfg(target_os = "linux")]
+    notify("DesktopFocus", "");
+}
+
 #[tauri::command]
 pub fn mirror_pose(frame: [f64; 13]) {
     #[cfg(target_os = "linux")]
@@ -491,19 +484,14 @@ fn hud_decisions_are_scoped_and_never_supply_a_password() {
     assert_eq!(decision("allow:42:extra", 42, false), None);
 }
 
-// Run on the GTK thread. Losing the bus name clears in-flight previews and
-// approval buttons in Cinnamon, including when Lockdown is set by the terminal.
+// The user-enabled HUD stays on the local session bus in both modes.
 #[cfg(target_os = "linux")]
 pub fn sync_connection() {
     thread_local! {
         static OWNER: std::cell::RefCell<Option<gio::OwnerId>> = const { std::cell::RefCell::new(None) };
     }
     OWNER.with_borrow_mut(|owner| {
-        if twyn::lockdown::enabled() {
-            if let Some(id) = owner.take() {
-                gio::bus_unown_name(id);
-            }
-        } else if owner.is_none()
+        if owner.is_none()
             && cinnamon().is_some()
             && let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
         {
@@ -545,9 +533,6 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
         None,
         gio::DBusSignalFlags::NONE,
         move |bus, from, _, _, signal, params| {
-            if twyn::lockdown::enabled() {
-                return;
-            }
             let Some((id, question)) = params.get::<(String, String)>() else {
                 return;
             };
@@ -650,9 +635,6 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
             let (bus, from, t, app) = (bus.clone(), from.to_owned(), t.clone(), app.clone());
             tauri::async_runtime::spawn(async move {
                 let send = |signal: &str, message: &str| {
-                    if twyn::lockdown::enabled() {
-                        return;
-                    }
                     let _ = bus.emit_signal(
                         Some(&from),
                         PATH,

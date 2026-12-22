@@ -302,9 +302,11 @@ main { position: relative; min-width: 0; min-height: 0; }
 }
 #memory-note.visible { opacity: 1; transition-duration: .2s; }
 #memory-note:empty { transition: none; }
-#model-notice { display:flex; flex-direction:column; align-items:flex-start; gap:8px; margin:0 16px; font-size:var(--s); color:var(--dim); }
-#model-notice .recovery-actions { display:flex; flex-wrap:wrap; gap:6px; }
-#model-notice button { font-size:inherit; padding:5px 9px; }
+#model-notice { display:flex; align-items:center; justify-content:center; gap:14px; margin:0 16px; font-size:var(--s); color:var(--dim); }
+#model-advanced { margin: 0 24px 14px; font-size:var(--s); overflow-wrap:anywhere; }
+#model-advanced summary { color:var(--dim); cursor:pointer; }
+.recovery-actions { display:flex; flex-wrap:wrap; gap:6px; }
+#model-notice button { font-size:inherit; padding:7px 14px; flex:none; }
 #model-notice span { overflow:auto; overflow-wrap:anywhere; max-height:12vh; }
 .composer { z-index:3; cursor:text; }
 .composer:focus-within { border-color:var(--ice); }

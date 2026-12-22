@@ -10,7 +10,6 @@ const integrations = [
 
 async function worldpapersStatus() {
   const info = await invoke("scene");
-  if (info.lockdown) return { description: "Paused in Lockdown." };
   const actions = [];
   let description;
   if (info.runtime && info.world) {
@@ -24,7 +23,7 @@ async function worldpapersStatus() {
   } else {
     description = info.runtime ? "Apply a scanned world, then return here to place Twyn."
       : "Install the Twyn desklet in Worldpapers for Cinnamon first.";
-    actions.push(["Open Worldpapers", () => invoke("open_worldpapers")]);
+    if (!info.lockdown) actions.push(["Open Worldpapers", () => invoke("open_worldpapers")]);
   }
   if (info.enabled) actions.push(["Disconnect", () => invoke("set_world", { enable: false })]);
   return { description, actions };
@@ -35,7 +34,7 @@ async function refreshIntegrations(panel, locked) {
   const id = ++checkId;
   const rows = await Promise.all(integrations.map(async app => {
     if (!app.check) return settingRow(app.name, app.description, h("span", {class:"soon"}, "Coming soon"));
-    if (locked) return settingRow(app.name, "Paused in Lockdown.");
+    if (locked && app.check !== worldpapersStatus) return settingRow(app.name, "Paused in Lockdown.");
     let info;
     try { info = await app.check(); }
     catch {

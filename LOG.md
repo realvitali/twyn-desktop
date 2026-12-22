@@ -84,3 +84,9 @@
 2026-12-22 14:35 | Twyn (models, local) | Used free memory, conservative CPU throughput, GPU headroom and observed timings for recommendations; capped CPU context and checked available memory at launch.
 2026-12-22 14:35 | Twyn (agent, local) | Shortened tiny-model instructions and bounded tool decisions, rejecting batches before dispatch and ending tool use after changes.
 2026-12-22 14:35 | Twyn (tests, local) | Covered slow hardware, unavailable recommendations, measured overrides and tiny batches; fixed Windows line endings in the toast regression.
+2026-12-22 14:45 | Twyn (factory, local) | Added read-only issue intake, local requests, worktrees, optional loopback proposals and revision-bound verification reports.
+2026-12-22 14:45 | Twyn (tests, local) | Added isolated Rust and desktop recovery tests, browser journeys with traces and screenshots, distro checks and native CI updates.
+2026-12-22 14:45 | Twyn (desktop, local) | Kept offline feedback in the model notice and clarified manual selection on constrained hardware; used a deterministic terminal test fixture.
+2026-12-22 14:45 | Twyn (design, local) | Added a separate current/proposed desktop preview, shared edge lighting and corner styles, sample chats and automated control inventories.
+2026-12-22 14:46 | Twyn (design, local) | Marked the first concept rejected, defaulted review to current styling and excluded draft rules from required checks.
+2026-12-22 14:47 | Twyn (design, local) | Replaced gradient treatments in the preview with translucent glass, blurred backdrops and fine rim highlights; checked control corners against shared variables.

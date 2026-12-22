@@ -1028,7 +1028,7 @@ async function send() {
   }
   if (!state.boot.model || ["error","asleep"].includes(state.engine.status)) {
     saveDraft();
-    toast(state.boot.model ? "Your message is still here. Wake Twyn to send it." : "Choose a model first. Your message is still here.", 5000);
+    $("#model-notice span").textContent = state.boot.model ? "Draft kept. Wake Twyn to send it." : "Draft kept. Choose a model first.";
     return;
   }
   box.value = "";

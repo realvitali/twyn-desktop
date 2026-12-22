@@ -598,9 +598,9 @@ fn the_choose_title_is_clear_at_80_columns() {
 
 #[test]
 fn a_long_setup_error_is_shown_whole() {
-    let hw = Hardware::detect();
+    let hw = Hardware::default();
     let mut onboard = Onboard::new(&hw);
-    onboard.go(Stage::Name);
+    onboard.pick(twyn::models::catalog().remove(0));
     let mut screen = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     let view = View {
         hw: &hw,

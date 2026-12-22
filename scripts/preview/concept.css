@@ -1,0 +1,41 @@
+/* Review only. Share the active history row's short edge light across selections. */
+:root {
+  --control:9px; --surface:14px; --radius:var(--surface); --edge:#edfaff;
+  --rim:inset 0 1px 0 #ffffff30,inset 1px 0 0 #ffffff0b,inset 0 -1px 0 #ffffff16,
+    inset 0 0 9px #ffffff06,0 3px 8px #0003;
+}
+body :is(.side,.composer.glass,.card.glass,.model-row,.msg.user,.power,.toast,dialog.choice) {
+  background:rgba(192,213,232,.047);border:1px solid #ffffff12;
+  box-shadow:var(--rim);backdrop-filter:blur(16px) saturate(145%);
+}
+body :is(button,input:not([type=range]),select,textarea,#name-input,.icon,.switch,.send,.new-chat,.row-set select) {
+  border-radius:var(--control);
+}
+body :is(.chat-item,.model-row,.power,.composer,.toast,.card,.card-choice,.ask-label,.msg.user,.changelog,.history-search,dialog.choice) {
+  border-radius:var(--surface);
+}
+body .switch::after { border-radius:6px }
+body .switch[aria-checked=true]::after { background:var(--edge);box-shadow:0 0 10px #9fe0ff55 }
+body :is(.settings-nav button,.chat-item,.side-links .nav,.power,.model-row) { position:relative }
+body .side-links .nav { padding:5px 12px }
+body .side-links {gap:5px}
+body :is(.settings-nav button[aria-pressed=true],.chat-item.on,.side-links .nav.on,.power.on,.model-row.current) {
+  background:#ffffff0e;backdrop-filter:blur(8px);
+  border-color:transparent;color:#fff;text-shadow:0 0 12px #ffffff50
+}
+body :is(.settings-nav button[aria-pressed=true],.chat-item.on,.side-links .nav.on,.power.on,.model-row.current)::before {
+  content:"";position:absolute;left:0;top:24%;bottom:24%;width:2px;border-radius:1px;
+  background:var(--edge);box-shadow:0 0 8px #8ddfff,0 0 18px #89dfff66
+}
+body :is(.new-chat,button.primary,.send,.row-set button:not(.link,.danger,.switch),.row-set select) {
+  background:#ffffff09;border:1px solid #ffffff14;backdrop-filter:blur(10px) saturate(150%);
+  color:#f4f8fa;box-shadow:var(--rim);font-weight:450
+}
+body :is(.new-chat,button.primary,.send,.row-set button:not(.link,.danger,.switch)):hover:not(:disabled) {
+  background:#ffffff14;border-color:#ffffff30;box-shadow:var(--rim),inset 0 1px #ffffff40
+}
+body .icon svg {stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
+body .composer.glass:focus-within {border-color:#cfeaff38;box-shadow:var(--rim),inset 0 -1px #d6efff38}
+body .status.ready {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+body:has(.status.ready) .twyn-glass {filter:drop-shadow(0 0 10px #8edfff85)}
+body:has(.status.ready) .brand .mark {color:var(--edge);text-shadow:0 0 12px #8edfff}

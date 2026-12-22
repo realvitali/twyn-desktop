@@ -7,6 +7,41 @@ on:
 permissions:
   contents: read
 jobs:
+  journeys:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, browser: chromium }
+          - { os: windows-latest, browser: chromium }
+          - { os: macos-latest, browser: webkit }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install browser test dependencies
+        run: |
+          python -m pip install playwright==1.55.0 PyYAML==6.0.2
+          python -m playwright install --with-deps ${{ matrix.browser }}
+      - name: Exercise synthetic desktop journeys
+        run: python -B scripts/test_journeys.py evidence --browser ${{ matrix.browser }}
+      - name: Check release safeguards and factory
+        if: runner.os == 'Linux'
+        run: |
+          python -B scripts/test_release_gate.py
+          python -B scripts/test_factory.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: journeys-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.os }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 7
   native:
     strategy:
       fail-fast: false
@@ -42,11 +77,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb openbox xdotool x11-utils dbus-daemon
-      - shell: bash
+      - name: Check Rust formatting
+        run: cargo fmt --all --check
+      - name: Test desktop behavior
         run: |
-          cargo fmt --all --check
           node desktop/tests/motion.cjs
           node desktop/tests/text.cjs
+      - name: Test and lint Rust
+        shell: bash
+        run: |
           scope=(--workspace)
           if [[ "$RUNNER_OS-$RUNNER_ARCH" == Linux-ARM64 ]]; then scope=(-p twyn); fi
           cargo test --locked "${scope[@]}"
@@ -74,6 +113,9 @@ jobs:
       - name: Click back into ready chat, type during streaming and start a new chat
         if: matrix.platform == 'linux-x86_64' && !cancelled()
         run: python scripts/test_ready_chat.py
+      - name: Run packaged binaries on Ubuntu 24.04 and Debian 13
+        if: matrix.platform == 'linux-x86_64'
+        run: python scripts/test_distros.py --packaged --provision
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
         with:

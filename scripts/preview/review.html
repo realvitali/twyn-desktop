@@ -1,0 +1,25 @@
+<!doctype html><meta charset="utf-8"><title>Twyn · Design review</title>
+<style>
+body{margin:0;background:#090b0f;color:#a7b5c0;font:14px system-ui}
+header{display:flex;align-items:center;gap:8px;padding:8px 16px;border-bottom:1px solid #27303a;flex-wrap:wrap}
+strong{color:white;margin-right:auto;font-weight:500}
+button,select{font:inherit;background:#11151b;color:inherit;border:1px solid #303842;padding:6px 12px;border-radius:5px;cursor:pointer}
+button[aria-pressed=true]{color:#edfbff;background:#172733;box-shadow:inset 2px 0 #ade6ff}
+iframe{display:block;width:100%;height:calc(100dvh - 52px);border:0;min-width:760px;min-height:540px}
+</style>
+<header><strong>◈ &nbsp; Twyn &nbsp; / &nbsp; Design review</strong>
+Sample data · Clear glass
+<select aria-label="Preview screen"><option>Chat</option><option>Settings</option><option>Access</option><option>Models</option><option>Asleep</option></select>
+<button aria-pressed="false">Current</button><button aria-pressed="true">Glass</button>
+</header>
+<iframe title="Twyn desktop preview" src="index.html"></iframe>
+<script>
+const frame=document.querySelector("iframe"), menu=document.querySelector("select");
+const buttons=[...document.querySelectorAll("button")];
+buttons.forEach((button,i)=>button.onclick=()=>{
+  frame.contentDocument.querySelector("#concept").media=i?"all":"not all";
+  buttons.forEach(b=>b.setAttribute("aria-pressed",b===button));
+});
+menu.onchange=()=>frame.contentWindow.previewScreen(menu.value);
+frame.onload=()=>{menu.value="Chat";buttons[1].click()};
+</script>

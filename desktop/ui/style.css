@@ -164,6 +164,9 @@ input, textarea {
 .verdict .found { margin: 0 0 14px; font-size: var(--l); font-weight: 700; }
 
 .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 300px)); gap: 18px; width: 100%; justify-content: center; }
+.cards > p:only-child { grid-column:1/-1; max-width:46ch; justify-self:center; text-align:center; }
+#choose:has(#pick[hidden]) { justify-content:center; }
+#choose:has(#pick[hidden]) .manual { opacity:1; color:var(--text); border:1px solid var(--line-strong); padding:9px 18px; }
 .card-choice {
   border-radius: 22px; padding: 14px 16px 16px; text-align: left; display: flex; flex-direction: column; gap: 6px;
   border: 1px solid var(--line); background: linear-gradient(160deg, var(--glass-a), var(--glass-b) 80%);

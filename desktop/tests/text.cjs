@@ -68,7 +68,7 @@ async function recovery() {
   vm.runInNewContext(app.slice(app.indexOf("function showEngine()"),app.indexOf("// ── First run")),ui);
   ui.showEngine();
   assert.equal($("#model-notice").hidden,false);
-  assert.equal($("#reconnect").textContent,"Wake Twyn");
+  assert.equal($("#reconnect").textContent,"Wake");
   assert.equal($("#start-tabby").hidden,false);
   await $("#start-tabby").onclick();
   assert.deepEqual(calls,[],"decline must not start a service");
@@ -156,7 +156,15 @@ async function setup() {
   assert.equal(redrawn,1);
 }
 setup().catch(e=>{console.error(e);process.exitCode=1;});
+context.URL = URL;
+context.Map = Map;
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);
+assert.deepEqual([...context.researchLinks(["› Opened https://example.org/old", "✓ Page title · #7",
+  "› Opened https://example.org/broken", "✗ Failed: Opened https://example.org/broken"])],
+  [["https://example.org/old","Page title"]]);
+assert.deepEqual([...context.researchLinks(["✓ Source: javascript:alert(1)\tBad",
+  "✓ Source: https://example.org/\tFirst", "✓ Source: https://example.org/\tFinal"])],
+  [["https://example.org/","Final"]]);
 for (const mode of ["auto","unsafe"]) for (const verb of ["Ran","Starting"]) {
   const label = `${verb} without asking (${mode} mode): Run: df`;
   assert.equal(context.actionFor(label)[0], "command");

@@ -650,6 +650,10 @@ impl Twyn {
         }
         let _stop_worker = StopWorker(worker.abort_handle());
         let mut reply = String::new();
+        // Keep titles and URLs from the provider, never the full page or snippet.
+        let mut results = Vec::<String>::new();
+        let mut pages = Vec::<String>::new();
+        let mut visiting = false;
         let started = std::time::Instant::now();
         {
             let mut d = hold(&self.debug);
@@ -688,6 +692,17 @@ impl Twyn {
                     emit(RunEvent::Clear);
                 }
                 Update::Step(s) => {
+                    if s.starts_with("✓ Research: ") {
+                        let sources = if pages.is_empty() { &results } else { &pages };
+                        for source in sources {
+                            local::reply::step(&mut reply, source);
+                            emit(RunEvent::Step {
+                                line: source.clone(),
+                            });
+                        }
+                        results.clear();
+                        pages.clear();
+                    }
                     local::reply::step(&mut reply, &s);
                     emit(RunEvent::Step { line: s });
                 }
@@ -697,6 +712,7 @@ impl Twyn {
                     target,
                     phase,
                 } => {
+                    visiting = matches!(kind, tools::ToolKind::Page);
                     emit(RunEvent::Tool {
                         id,
                         tool: kind,
@@ -712,8 +728,24 @@ impl Twyn {
                         }
                     }
                 }
-                Update::Activity(tools::Activity::Visit { url }) => emit(RunEvent::Visit { url }),
-                Update::Activity(tools::Activity::Read { .. }) => {}
+                Update::Activity(tools::Activity::Visit { url }) => {
+                    emit(RunEvent::Visit { url });
+                }
+                Update::Activity(tools::Activity::Read { url, title, .. }) => {
+                    let list = if visiting { &mut pages } else { &mut results };
+                    if list.len() < 20
+                        && url.len() <= 2048
+                        && !url.contains(char::is_whitespace)
+                        && (url.starts_with("https://") || url.starts_with("http://"))
+                    {
+                        let title: String = title
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(160)
+                            .collect();
+                        list.push(format!("✓ Source: {url}\t{title}"));
+                    }
+                }
                 Update::Ask {
                     label,
                     explanation,

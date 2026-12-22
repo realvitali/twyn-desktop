@@ -40,13 +40,40 @@ function activityRow() {
     h("div", { class: "activity-lines" }));
 }
 
+// Prefer titles recorded by the reader. Older histories only have the URL
+// on the opening step and a (sometimes truncated) title on its success step.
+function researchLinks(lines) {
+  const sources = new Map(), legacy = new Map();
+  function add(map, raw, name) {
+    try {
+      const url = new URL(raw);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password) return;
+      map.set(url.href, name.trim() || url.hostname);
+    } catch { /* Never open malformed history entries. */ }
+  }
+  lines.forEach((line,i) => {
+    const source = /^✓ Source: (\S+)\t(.*)$/.exec(line);
+    if (source) add(sources,source[1],source[2]);
+    const opened = /^› Opened (\S+)$/.exec(line);
+    const next = lines[i+1];
+    if (opened && next?.startsWith("✓ ") && !/^✓ (Research|Source):/.test(next)) {
+      const title = next.slice(2).replace(/ · #\d+$/, "");
+      add(legacy,opened[1],title === "OK" ? "" : title);
+    }
+  });
+  return sources.size ? sources : legacy;
+}
+
 function showActivity(row, lines, running, host = "") {
   row.hidden = !lines.length;
   if (row.hidden) return;
   const starts = lines.filter(l => l.startsWith("› "));
-  const errors = lines.filter(l => /^[✗!] /.test(l));
+  const searching = running && starts.some(l=>l.startsWith("› Research: "));
+  const errors = lines.filter(l => /^[✗!] /.test(l) &&
+    !(searching && /^✗ Failed: (Opened |Searched:)/.test(l)));
   const last = lines.at(-1);
-  const active = running && last.startsWith("› ");
+  const active = running && (last.startsWith("› ") ||
+    (searching && /^✗ Failed: (Opened |Searched:)/.test(last)));
   const [icon, doing, done] = actionFor(starts.at(-1)?.slice(2) || last.slice(2));
   let title = starts.length > 1 ? `${starts.length} actions` : done;
   if (last.startsWith("✓ Research: ")) title = last.slice(2);
@@ -59,13 +86,36 @@ function showActivity(row, lines, running, host = "") {
     }
     if (errors.at(-1).startsWith("! ")) title = errors.at(-1).slice(2);
   }
-  if (active) title = host ? `Reading ${host}` : doing;
+  if (active) title = host ? `Reading ${host}` : searching ? "Searching the web" : doing;
   const mode = starts.map(l => automaticAction.exec(l.slice(2))?.[1]).find(Boolean);
   if (mode) title += ` · ${mode}`;
   const summary = $("summary", row);
+  const research = /^✓ Research: /.test(last) &&
+    starts.every(line => /^› (Research:|Searched:|Opened )/.test(line)) &&
+    errors.every(line => /^✗ Failed: (Opened |Searched:)/.test(line));
+  row.classList.toggle("sources-only",research);
+  if (research) {
+    const links = researchLinks(lines);
+    row.dataset.step = String(lines.length);
+    row.classList.remove("working","attention");
+    row.classList.toggle("no-links",!links.size);
+    summary.onclick = links.size ? null : e => e.preventDefault();
+    if (!links.size) row.open = false;
+    $(".tool-icon", row)?.remove();
+    summary.prepend(toolIcon("search"));
+    $(".action-name",row).textContent = links.size
+      ? `Searched the web · ${links.size} source${links.size===1?"":"s"}` : "Searched the web";
+    $(".elapsed",row).textContent = "";
+    $(".activity-lines",row).replaceChildren(...Array.from(links, ([url,label]) =>
+      h("a",{"data-href":url,title:url,role:"link",tabindex:0,
+        onkeydown:e=>{if(e.key==="Enter") e.currentTarget.click();}},label)));
+    return;
+  }
+  summary.onclick = null;
+  row.classList.remove("no-links");
   if (row.dataset.step !== String(lines.length)) {
     row.dataset.step = String(lines.length);
-    $(".activity-lines", row).textContent = lines.join("\n");
+    $(".activity-lines", row).textContent = lines.filter(l=>!l.startsWith("✓ Source: ")).join("\n");
     $(".elapsed", row).textContent = "";
     row.dataset.start = String(performance.now());
     $(".tool-icon", row)?.remove();

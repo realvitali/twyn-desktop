@@ -43,3 +43,20 @@ body.lite :is(button,select,.side,.glass,.model-row,.msg.user,.power,.toast,dial
   backdrop-filter:none; -webkit-backdrop-filter:none;
 }
 body.lite :is(.side,.glass,#debug,dialog.choice) {background:#101216f5}
+#message::placeholder,.history-search input::placeholder {color:#afb9c4;opacity:1}
+.chat-pin {align-self:center;color:var(--edge);display:flex;flex:none}
+.chat-pin svg {width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+body button.pin-menu {position:fixed;z-index:30;font-size:var(--s);background:#161a20;box-shadow:var(--rim),0 6px 22px #0009}
+body button.pin-menu:hover {background:#242b34}
+/* Fade inside the scrollport; leave the final line above the fade at rest. */
+.messages {
+  --fade:min(38px,6vh);
+  padding-bottom:calc(var(--fade) + 8px);scroll-padding-bottom:calc(var(--fade) + 8px);
+  -webkit-mask-image:linear-gradient(#000 calc(100% - var(--fade)),transparent);
+  mask-image:linear-gradient(#000 calc(100% - var(--fade)),transparent);
+}
+.activity.sources-only .activity-lines {font:inherit;display:grid;gap:6px}
+.activity.sources-only .activity-lines a {cursor:pointer;color:var(--ice);text-decoration:none}
+.activity.sources-only .activity-lines a:hover {text-decoration:underline}
+.activity.no-links summary {cursor:default}
+.activity.no-links summary::after {display:none}

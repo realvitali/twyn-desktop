@@ -114,6 +114,9 @@ fn migrate(db: &Connection) -> Result<()> {
     if !has("hud")? {
         db.execute_batch("ALTER TABLE chat ADD COLUMN hud INTEGER NOT NULL DEFAULT 0")?;
     }
+    if !has("pinned")? {
+        db.execute_batch("ALTER TABLE chat ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")?;
+    }
     // Older profiles use INTEGER PRIMARY KEY without AUTOINCREMENT. Keep a
     // high-water mark even when another client prunes the newest chat.
     db.execute_batch(
@@ -143,7 +146,7 @@ pub fn set(db: &Connection, k: &str, v: &str) -> Result<()> {
 /// a conversation). Call it when the app starts, never while a chat may be opening.
 pub fn tidy(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "DELETE FROM chat WHERE draft='' AND id NOT IN (SELECT chat FROM turn WHERE q != '');
+        "DELETE FROM chat WHERE pinned=0 AND draft='' AND id NOT IN (SELECT chat FROM turn WHERE q != '');
          DELETE FROM turn WHERE chat NOT IN (SELECT id FROM chat);",
     )?;
     Ok(())
@@ -302,6 +305,13 @@ pub fn new_chat(db: &Connection) -> Result<Chat> {
         updated: now(),
         ..Default::default()
     })
+}
+
+pub fn pin_chat(db: &Connection, id: i64, pinned: bool) -> Result<()> {
+    if db.execute("UPDATE chat SET pinned=? WHERE id=?", params![pinned, id])? == 0 {
+        anyhow::bail!("This chat no longer exists.");
+    }
+    Ok(())
 }
 
 pub fn delete_chat(db: &Connection, id: i64) -> Result<()> {
@@ -696,6 +706,15 @@ fn chats_round_trip() -> Result<()> {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].title, "What is the tallest building?");
     assert_eq!(saved[0].turns.len(), 2);
+    let pinned = new_chat(&db)?;
+    pin_chat(&db, pinned.id, true)?;
+    tidy(&db)?;
+    let reopened = reopen()?;
+    assert!(self::chat(&reopened, pinned.id).is_ok());
+    pin_chat(&reopened, pinned.id, false)?;
+    drop(reopened);
+    tidy(&db)?;
+    assert!(pin_chat(&db, pinned.id, true).is_err());
     // A chat with only a greeting is clutter and goes when the app next starts.
     new_chat(&db).and_then(|mut c| add_turn(&mut db, &mut c, "", "Hello!"))?;
     assert_eq!(chats(&db)?.len(), 2);

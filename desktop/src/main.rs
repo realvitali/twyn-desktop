@@ -56,6 +56,7 @@ struct ChatItem {
     id: i64,
     title: String,
     updated: i64,
+    pinned: bool,
 }
 
 /// A twyn's body for a model: its solid and the colour of its light.
@@ -412,13 +413,14 @@ fn remove_model(t: State<'_, Arc<Twyn>>, id: String) -> Res<()> {
 fn chats(t: State<'_, Arc<Twyn>>) -> Res<Vec<ChatItem>> {
     let db = t.db();
     let mut stmt = db
-        .prepare("SELECT id,title,updated FROM chat ORDER BY updated DESC,id DESC")
+        .prepare("SELECT id,title,updated,pinned FROM chat ORDER BY updated DESC,id DESC")
         .map_err(text)?;
     stmt.query_map([], |r| {
         Ok(ChatItem {
             id: r.get(0)?,
             title: r.get(1)?,
             updated: r.get(2)?,
+            pinned: r.get(3)?,
         })
     })
     .map_err(text)?
@@ -455,6 +457,12 @@ fn new_chat(t: State<'_, Arc<Twyn>>) -> Res<store::Chat> {
 #[tauri::command]
 fn greet(app: AppHandle, t: State<'_, Arc<Twyn>>, chat: i64, turn: u64) -> Res<()> {
     t.send(&app, chat, None, turn).map_err(text)
+}
+
+#[tauri::command]
+fn pin_chat(t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>, id: i64, pinned: bool) -> Res<()> {
+    lock.require_active()?;
+    store::pin_chat(&t.db(), id, pinned).map_err(text)
 }
 
 #[tauri::command]
@@ -940,6 +948,7 @@ fn main() {
             new_chat,
             greet,
             delete_chat,
+            pin_chat,
             send,
             tool_receipts,
             stop,

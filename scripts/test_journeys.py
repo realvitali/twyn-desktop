@@ -22,7 +22,8 @@ window.__TAURI__ = {event:{listen:(name,f)=>events[name]=f},core:{invoke:async (
   calls.push(k);
   switch(k) {
     case "boot": events.asleep({payload:"Waiting for fixture"}); return config;
-    case "chats": return chats.slice(1).map(c=>({id:c.id,title:c.title,updated:Math.floor(Date.now()/1000)}));
+    case "chats": return chats.slice(1).map(c=>({id:c.id,title:c.title,pinned:!!c.pinned,updated:Math.floor(Date.now()/1000)-300}));
+    case "pin_chat": chats[a.id].pinned=a.pinned; return;
     case "open_chat": return structuredClone(chats[a.id]);
     case "save_draft": chats[a.id].draft=a.draft; return;
     case "send": sent.push(a); return;
@@ -82,6 +83,30 @@ def journey(page, output):
         assert not unexpected, unexpected
         page.screenshot(path=output / (name + ".png"), animations="disabled")
 
+    expect(box).to_have_attribute("placeholder", "Message Fixture")
+    rows = q(".chat-item")
+    expect(rows.first.locator(".when")).to_have_text("5m")
+    rows.last.click(button="right")
+    click("Pin chat")
+    expect(rows.first).to_contain_text("Other")
+    expect(rows.first.locator(".chat-pin")).to_be_visible()
+    expect(rows.last).to_have_class("chat-item on")
+    capture("00-pinned")
+    assert page.evaluate("""() => {
+      const list = document.querySelector('.messages');
+      list.append(twynMsg('One more line of text.\\n\\n'.repeat(48)));
+      list.scrollTop = list.scrollHeight;
+      const bottom = list.getBoundingClientRect().bottom;
+      return list.scrollTop>0 && getComputedStyle(list).maskImage !== 'none' &&
+        list.lastElementChild.getBoundingClientRect().bottom <= bottom - 30 &&
+        bottom < document.querySelector('#composer').getBoundingClientRect().top;
+    }""")
+    page.evaluate("document.querySelector('.messages').scrollTop -= 130")
+    capture("00-fade")
+    page.evaluate("document.querySelector('.messages').lastElementChild.remove()")
+    rows.first.click(button="right")
+    click("Unpin chat")
+    expect(rows.first).to_contain_text("Original")
     box.click()
     page.keyboard.type("test")
     box.press("Enter")
@@ -89,7 +114,7 @@ def journey(page, output):
     expect(q("#toast")).to_be_hidden()
     assert not page.evaluate("sent.length")
     capture("01-offline")
-    click("Wake Twyn")
+    click("Wake")
     expect(page.get_by_text("Wake your local model?")).to_be_visible()
     capture("02-confirm")
     click("Cancel")
@@ -103,6 +128,19 @@ def journey(page, output):
     box.press("Enter")
     page.wait_for_function("sent.length===1")
     assert page.evaluate("sent[0].message") == "test again"
+    page.evaluate(r"""() => {
+      document.querySelector('.messages').append(twynMsg(
+        '› Searched: sky\n› Opened https://example.org/x\n✗ Failed: Opened https://example.org/x · #3\n' +
+        '✓ Source: https://example.org/sky\tNight sky\n✓ Research: standard · 2 searches attempted\nAnswer'));
+    }""")
+    research = q(".sources-only")
+    expect(research.locator("summary")).to_have_text("Searched the web · 1 source")
+    expect(q(".activity.attention")).to_have_count(0)
+    research.locator("summary").click()
+    expect(research.locator(".activity-lines")).to_have_text("Night sky")
+    research.locator("a").click()
+    assert page.evaluate("calls.includes('open_link')")
+    capture("02-sources")
     page.evaluate("emitRun({kind:'reply',text:'Hi'})")
     box.click()
     page.keyboard.type("next")

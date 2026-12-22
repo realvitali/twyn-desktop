@@ -96,3 +96,7 @@
 2026-12-22 15:04 | Twyn (desktop, local) | Requested HUD keyboard release on editor clicks independently of the mirror animation lease.
 2026-12-22 15:04 | Twyn (tests, local) | Exercised native search typing, private clipboard transfer and draft editing before model recovery.
 2026-12-22 15:05 | Twyn (tests, local) | Checked the exact search query before switching fields in the native keyboard fixture and paced clipboard shortcuts separately.
+2026-12-22 15:17 | Twyn (desktop, local) | Added persistent right-click pinning in Recent while preserving chronological startup, active chats and drafts.
+2026-12-22 15:17 | Twyn (desktop, local) | Shortened Wake and recent times, personalized the message placeholder, brightened both hints and faded the bottom of the chat scroll area.
+2026-12-22 15:17 | Twyn (desktop, local) | Saved bounded web source titles and links and displayed completed research as a quiet expandable source list while preserving other warnings.
+2026-12-22 15:17 | Twyn (tests, local) | Covered pins across cleanup and reopening, menu actions, placeholder text, source links, blocked URLs and the message fade.

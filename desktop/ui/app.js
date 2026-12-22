@@ -103,13 +103,13 @@ function showEngine() {
   $("#model-notice").hidden = !offline && !missing;
   $("#model-notice span").textContent = missing
     ? "Choose a local model to start chatting."
-    : offline && e.attempted && served ? `Open ${{tabbyapi:"TabbyAPI",ollama:"Ollama",lmstudio:"LM Studio"}[state.boot.model.split(":")[0]]} and load your model. Twyn will reconnect.`
-    : offline && e.attempted ? "Twyn couldn’t start. Check Models for help."
-    : "Twyn is asleep. You can still type.";
+    : offline && e.attempted && served ? `Open ${{tabbyapi:"TabbyAPI",ollama:"Ollama",lmstudio:"LM Studio"}[state.boot.model.split(":")[0]]} and load your model to reconnect.`
+    : offline && e.attempted ? "Couldn’t start. Check Models for help."
+    : "Asleep. You can still type.";
   $("#connection-info").textContent = e.error || state.boot?.model_label || "";
   $("#model-details").hidden = !offline || missing;
   $("#model-details").textContent = e.review ? "Review server…" : "Details";
-  if (!$("#reconnect").disabled) $("#reconnect").textContent = missing ? "Choose a model" : "Wake Twyn";
+  if (!$("#reconnect").disabled) $("#reconnect").textContent = missing ? "Choose a model" : "Wake";
   $("#local-port").hidden = !served || !offline;
   $("#start-tabby").hidden = !offline || !state.boot?.user_services || !state.boot?.model?.startsWith("tabbyapi:");
   $("#leave-lockdown").hidden = !state.boot?.lockdown;
@@ -143,9 +143,9 @@ async function reconnect(command = "retry_setup", args = {}) {
   state.engine.attempted = true;
   try {
     await invoke(command, args);
-    if (!awake()) toast("Waking Twyn…");
+    if (!awake()) toast("Waking up…");
   } catch (e) { toast(String(e), 8000); }
-  finally { btn.disabled = false; btn.textContent = "Wake Twyn"; }
+  finally { btn.disabled = false; showEngine(); }
 }
 
 $("#reconnect").onclick = async () => {
@@ -438,14 +438,14 @@ listen("lockdown_changed", async ({ payload }) => {
   toast(payload ? "Lockdown is on · offline" : "Lockdown is off");
 });
 
-/** "48m ago", as on the terminal app's home screen. */
+/** Compact age for the Recent column. */
 function ago(seconds) {
   if (!seconds) return "";
   const s = Math.max(0, Date.now() / 1000 - seconds);
   if (s < 60) return "now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
 }
 
 const historyQuery = h("input", {type:"search", maxlength:128, autocomplete:"off", spellcheck:"false",
@@ -499,6 +499,37 @@ historyQuery.onkeydown = e => {
 };
 window.addEventListener("focus", () => { if (historyQuery.value) searchRecent(); });
 
+function pinMenu(e, c) {
+  e.preventDefault();
+  $(".pin-menu")?.remove();
+  const anchor = $(".title", e.currentTarget);
+  const button = h("button", {class:"pin-menu", onclick:async () => {
+    button.onblur = null;
+    button.remove();
+    try {
+      await invoke("pin_chat", {id:c.id, pinned:!c.pinned});
+      await refreshChats();
+      $(".chat-list").scrollTop = 0;
+    } catch (err) { toast(String(err)); }
+  }}, c.pinned ? "Unpin chat" : "Pin chat");
+  button.onmousedown = event => event.preventDefault();
+  button.onblur = () => button.remove();
+  button.onkeydown = event => {
+    if (event.key === "Escape") anchor.focus();
+  };
+  document.body.append(button);
+  const rect = anchor.getBoundingClientRect();
+  button.style.left = `${Math.min(e.clientX || rect.left, innerWidth-button.offsetWidth-8)}px`;
+  button.style.top = `${Math.min(e.clientY || rect.bottom, innerHeight-button.offsetHeight-8)}px`;
+  button.focus({preventScroll:true});
+}
+
+function pinIcon() {
+  const pin = h("span", {class:"chat-pin",title:"Pinned",role:"img","aria-label":"Pinned"});
+  pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 3 7 7-2 1-4 4v4L5 9h4l4-4zM10 14l-7 7"/></svg>';
+  return pin;
+}
+
 async function refreshChats() {
   const version = ++recentVersion;
   searchRecent();
@@ -506,13 +537,17 @@ async function refreshChats() {
   if (version !== recentVersion) return chats;
   const nav = $(".chat-list");
   // Redraw only when the list itself changed (a new chat, a title, the order, the open one).
-  const key = JSON.stringify([state.chat?.id, ago(Date.now() / 1000), chats.map((c) => [c.id, c.title, ago(c.updated)])]);
+  const key = JSON.stringify([state.chat?.id, chats.map((c) => [c.id, c.title, ago(c.updated), c.pinned])]);
   if (nav.dataset.key === key) return chats;
   nav.dataset.key = key;
-  nav.replaceChildren(...chats.map((c) => h("div", {
+  // Leave the returned list chronological so startup resumes the latest conversation.
+  const ordered = [...chats].sort((a,b) => Number(!!b.pinned)-Number(!!a.pinned));
+  nav.replaceChildren(...ordered.map((c) => h("div", {
       class: `chat-item${state.chat && c.id === state.chat.id ? " on" : ""}`,
       onclick: () => openChat(c.id),
+      oncontextmenu: e => pinMenu(e,c),
     },
+    ...(c.pinned ? [pinIcon()] : []),
     h("button", { class: "title" }, c.title),
     h("span", { class: "when" }, ago(c.updated)),
     h("button", { class: "del", title: "Delete chat", "aria-label": "Delete chat", onclick: (e) => { e.stopPropagation(); deleteChat(c.id, c.title); } }, "×"),
@@ -653,8 +688,7 @@ async function deleteChat(id, title) {
 function showLook(look) {
   if (typeof look.auto_mode === "boolean") $("#auto-mark").hidden = !look.auto_mode;
   if (look.permission_mode) $("#auto-mark").textContent = look.permission_mode;
-  $(".twyn-name").textContent = look.name || "Twyn";
-  $(".twyn-name-side").textContent = look.name || "";
+  showName(look.name);
   const key = `${look.shape} ${look.color}`;
   if (state.bodyKey === key) return;
   state.body?.stop();
@@ -675,6 +709,13 @@ function showLook(look) {
   const doing = state.doing;
   state.doing = null;
   if (doing) act(...doing.split("\n"));
+}
+
+function showName(name) {
+  if (state.boot) state.boot.name = name;
+  $(".twyn-name").textContent = name || "Twyn";
+  $(".twyn-name-side").textContent = name || "";
+  $("#message").placeholder = `Message ${name || "Twyn"}`;
 }
 
 /** Whether the model can answer right now. */
@@ -1028,7 +1069,7 @@ async function send() {
   }
   if (!state.boot.model || ["error","asleep"].includes(state.engine.status)) {
     saveDraft();
-    $("#model-notice span").textContent = state.boot.model ? "Draft kept. Wake Twyn to send it." : "Draft kept. Choose a model first.";
+    $("#model-notice span").textContent = state.boot.model ? "Draft kept. Wake to send." : "Draft kept. Choose a model first.";
     return;
   }
   box.value = "";
@@ -1399,7 +1440,7 @@ async function renderSettings(category=settingsCategory) {
   const page = $("#page-settings");
   const name = h("input", { type: "text", value: s.name || "", maxlength: 24, "aria-label": "Your twyn's name" });
   const saveName = async () => {
-    try { await invoke("rename", { name: name.value }); $(".twyn-name-side").textContent = $(".twyn-name").textContent = name.value.trim(); toast(`Your twyn is now ${name.value.trim()}`); }
+    try { await invoke("rename", { name: name.value }); showName(name.value.trim()); toast(`Your twyn is now ${name.value.trim()}`); }
     catch (e) { toast(String(e)); }
   };
   name.addEventListener("keydown", (e) => e.key === "Enter" && saveName());

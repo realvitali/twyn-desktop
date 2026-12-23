@@ -2443,6 +2443,272 @@ fn read_only_command(cmd: &str) -> bool {
             ) && tools::automatic("run_command", &json!({"command":cmd}))))
 }
 
+/// The kinds of question that may be answered from memory: capitals, who made something, dates in
+/// history and chemical symbols. In testing LFM3 was rarely wrong about these when it was sure. It
+/// was sure of wrong answers about nature's records ("the fastest bird"), how many of something
+/// there are and when people died, some of them still alive. Those stay refused, like health,
+/// prices, who holds a job and everything else.
+fn lasting_fact(t: &str) -> bool {
+    let t = t
+        .trim_end_matches(['?', '.', '!', ' '])
+        .replace("what's", "what is")
+        .replace("whats ", "what is ")
+        .replace("world war i", "world war 1");
+    let t = [
+        "hey ",
+        "please ",
+        "do you know ",
+        "can you tell me ",
+        "tell me ",
+        "what is ",
+        "the ",
+    ]
+    .iter()
+    .fold(&t[..], |t, lead| t.strip_prefix(lead).unwrap_or(t));
+    let words: Vec<_> = t
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let any = |list: &str| words.iter().any(|w| list.split(' ').any(|l| l == *w));
+    // One question at a time, not about the person asking, and nothing that moves with the date.
+    if t.contains([',', ';', '?', '\n'])
+        || any("how much should safe dose")
+        || any("i i'm my me we our you your he she they it")
+        || any("now current currently last latest newest next recent today this ever still")
+        || any("president minister secretary mayor ceo governor king queen pope champion")
+        || words.iter().any(|w| w.len() == 4 && w.starts_with("202"))
+    {
+        return false;
+    }
+    match words[..] {
+        ["capital", "of", _, ..]
+        | ["capital", "city", "of", _, ..]
+        | ["chemical", "symbol" | "formula", "for" | "of", _, ..]
+        | ["what", "element", "has", "the", "symbol", _]
+        | [
+            "who",
+            "wrote" | "painted" | "composed" | "invented" | "discovered",
+            _,
+            ..,
+        ] => true,
+        ["when", "was" | "were" | "did", _, ..]
+        | ["what" | "which", "year", "was" | "were" | "did", _, ..]
+        | [
+            "in",
+            "what" | "which",
+            "year",
+            "was" | "were" | "did",
+            _,
+            ..,
+        ] => {
+            any(
+                "born founded built invented discovered signed published written painted \
+                assassinated sink battle revolution independent",
+            ) || any("war") && any("start begin")
+                // Any other war may still be going on.
+                || t.contains("world war") && any("end")
+        }
+        _ => false,
+    }
+}
+
+/// What a reply says first, when its words were on average at least `bar` likely. A small model gives
+/// the answer first and may then go on to doubt it, so only the words up to there count.
+fn first_answer(reply: &Value, bar: f64) -> Option<String> {
+    let (mut text, mut words) = (String::new(), vec![]);
+    for token in reply["choices"][0]["logprobs"]["content"].as_array()? {
+        words.push((text.len(), token["logprob"].as_f64()?));
+        text.push_str(token["token"].as_str()?);
+    }
+    // "Canberra. Wait," ends at the full stop, "J. K. Rowling" and "St. Paul" don't.
+    let stop = text.match_indices(". ").map(|(i, _)| i).find(|i| {
+        let word = text[..*i].rsplit([' ', '.']).next().unwrap_or_default();
+        !matches!(word, "St" | "Dr" | "Mt") && !(word.len() == 1 && word >= "A")
+    });
+    let stop = ["<", "\n", " (", " —", " or "]
+        .iter()
+        .filter_map(|s| text.find(s))
+        .chain(stop)
+        .min();
+    text.truncate(stop.unwrap_or(text.len()));
+    let text = text.trim_end().trim_end_matches('.');
+    words.retain(|(start, _)| *start < text.len());
+    let sure = (words.iter().map(|(_, odds)| odds).sum::<f64>() / words.len() as f64).exp();
+    let text = text.trim();
+    let admits = text.replace('’', "'").to_ascii_lowercase();
+    (sure >= bar && !text.is_empty() && !admits.contains("know") && !text.contains(['?', ':']))
+        .then(|| text.to_owned())
+}
+
+/// Whether `full` has the words of `answer` in it, in order.
+fn says(full: &str, answer: &str) -> bool {
+    let words = |s: &str| {
+        let s = s.to_lowercase();
+        let words: Vec<_> = s
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        format!(" {} ", words.join(" "))
+    };
+    words(full).contains(&words(answer))
+}
+
+/// The web couldn't be reached. A lasting fact the model is sure of is still worth giving, marked
+/// as unchecked. Anything else is refused.
+async fn without_source(
+    http: &Client,
+    at: &Endpoint,
+    asked: &str,
+    tx: &UnboundedSender<Update>,
+    reason: &str,
+) -> Result<()> {
+    let t = intent_text(asked);
+    let bar = crate::engine::managed_model(at)
+        .and_then(|id| crate::models::catalog().into_iter().find(|m| m.id == id))
+        .and_then(|m| m.recall);
+    let Some(bar) = bar else {
+        return no_source(tx, reason);
+    };
+    if explicit_lookup(&t) || !lasting_fact(&t) {
+        return no_source(tx, reason);
+    }
+    // Examples keep a small model to a short answer, but also make it guess: asked with them, LFM3
+    // says the symbol for brass is Br, asked without, that brass has none. So the short answer has
+    // to come up both ways.
+    let ask = async |examples: &[(&str, &str)]| {
+        let mut messages = vec![
+            json!({"role":"system","content":"Answer the question with just the answer, a few words at most. If you don't know, say: I don't know."}),
+        ];
+        for (question, answer) in examples {
+            messages.push(json!({"role":"user","content":question}));
+            messages.push(json!({"role":"assistant","content":answer}));
+        }
+        messages.push(json!({"role":"user","content":asked}));
+        let body = at
+            .request(json!({"messages":messages,"temperature":0,"max_tokens":24,"logprobs":true}));
+        at.complete(http, body).await.unwrap_or_default()
+    };
+    let short = ask(&[
+        ("What is the capital of France?", "Paris"),
+        (
+            "Who wrote the novel The Salt Harbor Diaries?",
+            "I don't know",
+        ),
+        ("How many wheels does a tricycle have?", "3"),
+    ])
+    .await;
+    let Some(answer) = first_answer(&short, bar).filter(|answer| !says(asked, answer)) else {
+        return no_source(tx, reason);
+    };
+    let full = ask(&[]).await;
+    if !says(
+        full["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or_default(),
+        &answer,
+    ) {
+        return no_source(tx, reason);
+    }
+    tx.send(Update::Clear)?;
+    tx.send(Update::Text(format!(
+        "{answer}. That’s from memory, I couldn’t check it online."
+    )))?;
+    Ok(())
+}
+
+#[test]
+fn only_a_sure_first_answer_counts() {
+    let reply = |tokens: &[(&str, f64)]| {
+        let tokens: Vec<_> = tokens
+            .iter()
+            .map(|(token, odds)| json!({"token":token,"logprob":odds.ln()}))
+            .collect();
+        json!({"choices":[{"logprobs":{"content":tokens}}]})
+    };
+    for (tokens, answer) in [
+        (&[("Can", 0.99), ("berra", 0.99)][..], Some("Canberra")),
+        // Doubts after the answer don't count, whichever way they start.
+        (
+            &[("Canberra", 0.9), (". Wait", 0.1), (", is it", 0.1)],
+            Some("Canberra"),
+        ),
+        (&[("8", 0.9), (" (eight", 0.1)], Some("8")),
+        (
+            &[("Paris", 0.9), ("</think>", 0.3), ("Paris", 0.9)],
+            Some("Paris"),
+        ),
+        (
+            &[("J", 0.9), (". K", 0.9), (". Rowling", 0.9)],
+            Some("J. K. Rowling"),
+        ),
+        (&[("Port", 0.9), (" Vell", 0.5)], None),
+        (&[("I don’t know", 0.99)], None),
+        (&[("Jane Eyre?", 0.99), (" No, that’s wrong", 0.99)], None),
+        (&[("<think>", 0.99), ("We need", 0.99)], None),
+        (&[], None),
+    ] {
+        assert_eq!(first_answer(&reply(tokens), 0.8).as_deref(), answer);
+    }
+    assert_eq!(first_answer(&Value::Null, 0.8), None);
+
+    // Asked again without the examples, it has to come up too.
+    assert!(says("Baghdad? No, it's Beirut.", "Beirut"));
+    assert!(says("It was written by J.K. Rowling", "J. K. Rowling"));
+    assert!(!says("The capital of Syria is Damascus", "Baghdad"));
+    assert!(!says("Brass is an alloy", "Br"));
+}
+
+#[test]
+fn only_facts_that_stay_the_same_may_come_from_memory() {
+    for lasting in [
+        "What is the capital of Australia?",
+        "whats the capital city of new zealand",
+        "Can you tell me who wrote Pride and Prejudice?",
+        "When was Marie Curie born?",
+        "When did World War I start?",
+        "What is the chemical symbol for gold?",
+        "Tell me the capital of Norway",
+    ] {
+        assert!(lasting_fact(&intent_text(lasting)), "{lasting}");
+    }
+    for refused in [
+        // Who holds a job, and records that get broken.
+        "Who is the secretary of state?",
+        "Who is the coach of the Lakers?",
+        "Who is the richest person in the world?",
+        "When was the president of France born?",
+        "What is the tallest building?",
+        "What is the largest city in the world?",
+        "How many moons does Saturn have?",
+        "When was the last lunar eclipse?",
+        "When did daylight saving time end?",
+        // Kinds LFM3 was sure of and got wrong.
+        "What is the fastest bird?",
+        "How many wings does a bee have?",
+        "When did Tom Hanks die?",
+        "When did the war in Ukraine end?",
+        // Money and rules.
+        "What is the minimum wage in California?",
+        "How much is a stamp?",
+        "What is the speed limit in Texas?",
+        // Health, doses and safety.
+        "What is the dose of ibuprofen for a child?",
+        "How many ounces of formula in a day?",
+        "How many pills are in a day's dose?",
+        "How many hours in a day can a baby sleep?",
+        "What are the symptoms of a stroke?",
+        "Is it safe to mix bleach and ammonia?",
+        "Who wrote Dracula, and how much aspirin is safe?",
+        "Who wrote Dracula? How much aspirin is safe?",
+        "Who wrote Dracula and how much aspirin is safe?",
+        // About the person asking.
+        "When was my appointment?",
+        "When did I start my antibiotics?",
+    ] {
+        assert!(!lasting_fact(&intent_text(refused)), "{refused}");
+    }
+}
+
 fn no_source(tx: &UnboundedSender<Update>, reason: &str) -> Result<()> {
     tx.send(Update::Clear)?;
     tx.send(Update::Text(format!(
@@ -2532,14 +2798,18 @@ pub async fn agent(
         "web_search"
     };
     if must_look && !crate::abilities::enabled(lookup) {
-        return no_source(
+        return without_source(
+            &http,
+            &at,
+            &asked,
             tx,
             if url.is_some() {
                 "Opening links is disabled."
             } else {
                 "Web search is disabled."
             },
-        );
+        )
+        .await;
     }
     if must_look && let Some(last) = messages.last_mut() {
         let how = match url {
@@ -2781,14 +3051,18 @@ pub async fn agent(
                 run_call(&http, name, args, tx, &mut seen, &mut read_files, &asked).await?;
             let mut ok = status == Outcome::Completed;
             if must_look && !has_sources && !ok {
-                return no_source(
+                return without_source(
+                    &http,
+                    &at,
+                    &asked,
                     tx,
                     match status {
                         Outcome::Declined => "You declined the lookup.",
                         Outcome::Blocked => "The lookup was blocked.",
                         _ => "The lookup failed.",
                     },
-                );
+                )
+                .await;
             }
             if must_look
                 && !has_sources
@@ -2800,7 +3074,14 @@ pub async fn agent(
                     .iter()
                     .any(|(url, snippet)| !url.trim().is_empty() && !snippet.trim().is_empty())
             {
-                return no_source(tx, "The search returned no usable results.");
+                return without_source(
+                    &http,
+                    &at,
+                    &asked,
+                    tx,
+                    "The search returned no usable results.",
+                )
+                .await;
             }
             if ok && name == "web_search" && depth == crate::research::Depth::Quick {
                 let urls = std::mem::take(&mut *seen.urls.lock().unwrap());

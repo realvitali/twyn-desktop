@@ -268,29 +268,40 @@ pub struct Server {
 
 // Only exact URL/key pairs issued at spawn time may bypass the network guard.
 // Third-party servers can relay requests to the cloud even on loopback.
-static MANAGED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+static MANAGED: std::sync::Mutex<Vec<[String; 3]>> = std::sync::Mutex::new(Vec::new());
 struct Registration(String);
 
 impl Registration {
-    fn new(url: &str, key: &str) -> Self {
-        MANAGED.lock().unwrap().push((url.into(), key.into()));
+    fn new(url: &str, key: &str, model: &str) -> Self {
+        MANAGED
+            .lock()
+            .unwrap()
+            .push([url.into(), key.into(), model.into()]);
         Self(key.into())
     }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        MANAGED.lock().unwrap().retain(|(_, key)| key != &self.0);
+        MANAGED.lock().unwrap().retain(|[_, key, _]| key != &self.0);
     }
 }
 
 pub(crate) fn managed(at: &crate::local::Endpoint) -> bool {
-    at.model.is_empty()
-        && MANAGED
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(url, key)| url == &at.url && key == &at.key)
+    managed_model(at).is_some()
+}
+
+/// The model Twyn's own engine is running at this address.
+pub(crate) fn managed_model(at: &crate::local::Endpoint) -> Option<String> {
+    if !at.model.is_empty() {
+        return None;
+    }
+    MANAGED
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|[url, key, _]| url == &at.url && key == &at.key)
+        .map(|[_, _, model]| model.clone())
 }
 
 #[test]
@@ -302,8 +313,9 @@ fn only_live_engine_credentials_are_trusted() {
         context: 4096,
     };
     assert!(!managed(&at));
-    let registration = Registration::new(&at.url, &at.key);
+    let registration = Registration::new(&at.url, &at.key, "lfm3-1.7b");
     assert!(managed(&at));
+    assert_eq!(managed_model(&at).as_deref(), Some("lfm3-1.7b"));
     let original = at.clone();
     at.url.push_str("@example.invalid");
     assert!(!managed(&at));
@@ -566,7 +578,7 @@ impl Server {
         let child = cmd.spawn().context("Couldn't start the AI engine")?;
         let url = format!("http://127.0.0.1:{port}");
         let mut server = Server {
-            _registration: Some(Registration::new(&url, &key)),
+            _registration: Some(Registration::new(&url, &key, model)),
             child: Some(child),
             context,
             api_model: String::new(),

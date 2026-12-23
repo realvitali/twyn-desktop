@@ -18,6 +18,9 @@ pub struct CatalogModel {
     pub bytes: u64,
     /// Share of Twyn's tool-calling checks passed.
     pub tool_score: Option<f64>,
+    /// How sure this model has to be of a remembered fact before it's worth showing, from
+    /// Twyn's fact tests. None: it sounds just as sure when it's wrong.
+    pub recall: Option<f64>,
     /// How it's introduced to new users: an epithet, a short description, its shape and color.
     #[serde(default)]
     pub title: String,

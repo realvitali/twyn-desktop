@@ -160,6 +160,11 @@ pub(super) fn parse(cmd: &str, output: &str) -> Vec<Reading> {
 }
 
 impl Reading {
+    pub(super) fn field(&self, name: &str) -> Option<&str> {
+        let (_, value) = self.fields.iter().find(|(key, _)| key == name)?;
+        Some(value)
+    }
+
     pub(super) fn supports(&self, line: &str) -> bool {
         use Source::*;
         let actual = words(&self.row);

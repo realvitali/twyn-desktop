@@ -46,6 +46,8 @@ fn catchup_and_threshold_are_not_replayed() -> Result<()> {
     );
     Ok(())
 }
+pub(crate) const ACTIONS: [&str; 3] = ["reminder", "system_check", "report"];
+
 fn trigger(s: &str) -> Result<Trigger> {
     ensure!(s.len() <= 64, "Schedule too long");
     if let Some((name, val)) = s.split_once(':') {
@@ -86,61 +88,241 @@ fn stamp(time: i64) -> String {
         .map(|d| d.format("%a %b %d %H:%M").to_string())
         .unwrap_or_default()
 }
-// Only override model timing for an unambiguous, standalone recurrence.
-fn explicit_time(request: &str) -> Result<Option<String>> {
-    let text = request
-        .trim()
-        .trim_end_matches(['.', '!', '?'])
-        .to_ascii_lowercase();
-    let words: Vec<_> = text.split_whitespace().collect();
-    let Some(i) = words.iter().position(|s| matches!(*s, "every" | "daily")) else {
-        return Ok(None);
+/// The hours "5pm", "5:30 pm", "17:30", "noon" or a bare "7" can mean, the minute, and how many
+/// words it took.
+fn clock(words: &[&str]) -> Option<(Vec<u32>, u32, usize)> {
+    let word = *words.first()?;
+    match word {
+        "noon" => return Some((vec![12], 0, 1)),
+        "midnight" => return Some((vec![0], 0, 1)),
+        _ => {}
+    }
+    let digits = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let (half, used) = match (&word[digits.len()..], words.get(1)) {
+        ("", Some(next @ (&"am" | &"pm"))) => (*next, 2),
+        (half @ ("" | "am" | "pm"), _) => (half, 1),
+        _ => return None,
     };
-    if words[..i].iter().any(|s| {
-        matches!(
-            *s,
-            "below"
-                | "above"
-                | "under"
-                | "if"
-                | "when"
-                | "weekdays"
-                | "between"
-                | "until"
-                | "except"
-        )
-    }) {
+    let (h, m) = digits.split_once(':').unwrap_or((digits, "0"));
+    let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+    let hours = match (half, h) {
+        ("", 13..24) => vec![h],
+        ("am", 1..=12) => vec![h % 12],
+        ("pm", 1..=12) => vec![h % 12 + 12],
+        ("", 1..=12) => vec![h % 12, h % 12 + 12],
+        _ => return None,
+    };
+    (m < 60).then_some((hours, m, used))
+}
+
+/// "monday and wednesday" or "monday through friday" as cron days, and how many words it took.
+fn day_list(words: &[&str]) -> Option<(String, usize)> {
+    let day = |i: usize| {
+        let word = words.get(i)?;
+        match word.strip_suffix('s').unwrap_or(word) {
+            "sunday" => Some(vec![0]),
+            "monday" => Some(vec![1]),
+            "tuesday" => Some(vec![2]),
+            "wednesday" => Some(vec![3]),
+            "thursday" => Some(vec![4]),
+            "friday" => Some(vec![5]),
+            "saturday" => Some(vec![6]),
+            "weekday" => Some(vec![1, 2, 3, 4, 5]),
+            "weekend" => Some(vec![0, 6]),
+            _ => None,
+        }
+    };
+    let (mut days, mut used) = (day(0)?, 1);
+    if matches!(words.get(1), Some(&("through" | "thru" | "to")))
+        && let Some(last) = day(2)
+    {
+        if days.len() > 1 || last.len() > 1 || days[0] >= last[0] {
+            return None;
+        }
+        return Some((format!("{}-{}", days[0], last[0]), 3));
+    }
+    while used < words.len() {
+        let glue = words[used..]
+            .iter()
+            .take_while(|w| matches!(**w, "and" | "every" | "each" | "on"))
+            .count();
+        let Some(more) = day(used + glue) else { break };
+        days.extend(more);
+        used += glue + 1;
+    }
+    days.sort();
+    days.dedup();
+    let list: Vec<_> = days.iter().map(u32::to_string).collect();
+    let list = match list.join(",").as_str() {
+        "1,2,3,4,5" => "1-5".into(),
+        "0,1,2,3,4,5,6" => "*".into(),
+        other => other.to_owned(),
+    };
+    Some((list, used))
+}
+
+/// The timing a request spells out. Small models often get it wrong, and a wrong time still looks
+/// like a valid one. It has to be in one piece, with nothing else about time in the request.
+/// Anything else is None, which leaves it to the model.
+fn explicit_time(request: &str) -> Result<Option<String>> {
+    /// Outside the timing, any of these could change it.
+    const ELSEWHERE: &str = "sunday monday tuesday wednesday thursday friday saturday sun mon tue \
+        tues wed thu thur thurs fri sat weekday weekend january february march april may june july \
+        august september october november december spring summer autumn winter holiday morning \
+        afternoon evening night noon midnight pm minute hour days week fortnight month year hourly \
+        daily everyday nightly weekly biweekly fortnightly monthly quarterly yearly annually today \
+        tonight tomorrow last next first second third other alternate once twice time half quarter \
+        past start starting begin beginning end ending until till through during between from \
+        before after by except excluding unless not no skip only if when while whenever below above \
+        under less";
+    /// Right after the timing, these carry it on.
+    const JOINED: &str = "and or but plus for in on at of as with within utc gmt est edt cst cdt \
+        mst mdt pst pdt cet bst eastern central mountain pacific";
+    let text = request
+        .to_ascii_lowercase()
+        .replace("a.m", "am")
+        .replace("p.m", "pm");
+    let words: Vec<_> = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(['.', ',', '!', '?']))
+        .collect();
+    let part_of = |w: &str| {
+        let name = w.strip_suffix('s').unwrap_or(w);
+        ["morning", "afternoon", "evening", "night"]
+            .into_iter()
+            .find(|p| *p == name)
+    };
+    let (mut every, mut days, mut part, mut at) = (None, None, None, None);
+    let (mut start, mut i) = (0, 0);
+    while i < words.len() {
+        let used = match &words[i..] {
+            ["hourly", ..] if every.is_none() => {
+                every = Some("0 * * * *".to_owned());
+                1
+            }
+            ["every", "hour", ..] if every.is_none() => {
+                every = Some("0 * * * *".to_owned());
+                2
+            }
+            ["every", n, "minutes" | "minute" | "min" | "mins", ..] if every.is_none() => {
+                let n: u32 = n.parse().context("Specify a numeric minute interval")?;
+                ensure!(
+                    n > 0 && n <= 60 && 60 % n == 0,
+                    "Use a minute interval that divides one hour evenly"
+                );
+                every = Some(if n == 60 {
+                    "0 * * * *".into()
+                } else {
+                    format!("*/{n} * * * *")
+                });
+                3
+            }
+            [
+                "every",
+                n @ ("2" | "3" | "4" | "6" | "8" | "12"),
+                "hours",
+                ..,
+            ] if every.is_none() => {
+                every = Some(format!("0 */{n} * * *"));
+                3
+            }
+            [
+                "on",
+                "the",
+                "first" | "1st",
+                "of",
+                "each" | "every",
+                "month",
+                ..,
+            ] if days.is_none() => {
+                days = Some("1 * *".to_owned());
+                6
+            }
+            ["daily" | "everyday", ..] if days.is_none() => {
+                days = Some("* * *".to_owned());
+                1
+            }
+            ["every" | "each", "day", ..] if days.is_none() => {
+                days = Some("* * *".to_owned());
+                2
+            }
+            ["every" | "each", word, ..] if days.is_none() && part_of(word).is_some() => {
+                (days, part) = (Some("* * *".to_owned()), part_of(word));
+                2
+            }
+            ["in", "the", word, ..] if part.is_none() && part_of(word).is_some() => {
+                part = part_of(word);
+                3
+            }
+            [word, ..] if part.is_none() && part_of(word).is_some() => {
+                part = part_of(word);
+                1
+            }
+            ["at", time @ ..] if at.is_none() && clock(time).is_some() => {
+                at = clock(time);
+                1 + at.as_ref().map_or(0, |(_, _, used)| *used)
+            }
+            time if at.is_none() && clock(time).is_some_and(|(hours, ..)| hours.len() == 1) => {
+                at = clock(time);
+                at.as_ref().map_or(0, |(_, _, used)| *used)
+            }
+            // "Every Monday" and "on Mondays" repeat. "On Monday" is once.
+            [lead, named @ ..] if days.is_none() => {
+                let lead = usize::from(matches!(*lead, "every" | "each" | "on"));
+                let named = if lead == 1 { named } else { &words[i..] };
+                match day_list(named) {
+                    Some((list, used))
+                        if words[i] == "every" || words[i] == "each" || named[0].ends_with('s') =>
+                    {
+                        days = Some(format!("* * {list}"));
+                        lead + used
+                    }
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        };
+        if used == 0 && start < i {
+            break;
+        }
+        i += used.max(1);
+        if used == 0 {
+            start = i;
+        }
+    }
+    let (before, after) = (&words[..start], &words[i..]);
+    let listed = |list: &str, w: &str| {
+        list.split(' ')
+            .any(|l| l == w || w.strip_suffix('s') == Some(l))
+    };
+    if after.first().is_some_and(|w| listed(JOINED, w))
+        || before
+            .iter()
+            .chain(after)
+            .any(|w| w.contains(|c: char| c.is_ascii_digit()) || listed(ELSEWHERE, w))
+    {
         return Ok(None);
     }
-    match &words[i..] {
-        ["every", n, "minutes" | "minute" | "min" | "mins"] => {
-            let n: u32 = n.parse().context("Specify a numeric minute interval")?;
-            ensure!(
-                n > 0 && n <= 60 && 60 % n == 0,
-                "Use a minute interval that divides one hour evenly"
-            );
-            Ok(Some(if n == 60 {
-                "0 * * * *".into()
-            } else {
-                format!("*/{n} * * * *")
-            }))
-        }
-        ["daily", "at", time @ ..] | ["every", "day", "at", time @ ..] => {
-            if time.len() > 2 {
-                return Ok(None);
+    Ok(match (every, days, at) {
+        (Some(every), None, None) if part.is_none() => Some(every),
+        (None, Some(days), Some((mut hours, m, _))) => {
+            let every_day = days == "* * *";
+            let sure = hours.len() == 1;
+            hours.retain(|h| match part {
+                Some("morning") => (1..12).contains(h),
+                Some("afternoon") => (12..18).contains(h),
+                Some("evening") => (16..24).contains(h),
+                // Sunday night at 12:30 could be either side of midnight.
+                Some(_) => *h >= 18 || every_day && (*h == 0 || sure && *h < 5),
+                None => *h > 0 || every_day || !words[start..i].contains(&"midnight"),
+            });
+            match hours[..] {
+                [h] => Some(format!("{m} {h} {days}")),
+                _ => None,
             }
-            let raw = time.concat();
-            let Some(clock) = raw.strip_suffix("am").or_else(|| raw.strip_suffix("pm")) else {
-                return Ok(None);
-            };
-            let (h, m) = clock.split_once(':').unwrap_or((clock, "0"));
-            let (h, m) = (h.parse::<u32>()?, m.parse::<u32>()?);
-            ensure!((1..=12).contains(&h) && m < 60, "Invalid local clock time");
-            let hour = h % 12 + if raw.ends_with("pm") { 12 } else { 0 };
-            Ok(Some(format!("{m} {hour} * * *")))
         }
-        _ => Ok(None),
-    }
+        _ => None,
+    })
 }
 #[test]
 fn correct_model_timing_before_approval() -> Result<()> {
@@ -153,6 +335,16 @@ fn correct_model_timing_before_approval() -> Result<()> {
         ),
         ("Stretch daily at 12:30am", "0 12 * * *", "30 0 * * *"),
         ("Stretch daily at 12 PM", "0 0 * * *", "0 12 * * *"),
+        (
+            "Remind me every weekday at 5pm to stretch",
+            "every weekday",
+            "0 17 * * 1-5",
+        ),
+        (
+            "Every Friday at 4:30 PM remind me to back up",
+            "0 4 * * *",
+            "30 16 * * 5",
+        ),
     ] {
         let p = Proposal::from_request(
             q,
@@ -161,7 +353,83 @@ fn correct_model_timing_before_approval() -> Result<()> {
         assert_eq!(p.when, right);
     }
     assert!(explicit_time("Check every 17 minutes").is_err());
-    assert_eq!(explicit_time("Check every 10 minutes on weekdays")?, None);
+    Ok(())
+}
+
+#[test]
+fn explicit_time_is_right_or_left_to_the_model() -> Result<()> {
+    let cases = [
+        // One time on one kind of day.
+        (
+            "Remind me at 7:30 every morning to take my vitamins",
+            "30 7 * * *",
+        ),
+        (
+            "Remind me on weekends at 10am to water the plants",
+            "0 10 * * 0,6",
+        ),
+        ("Pay rent on the first of each month at noon", "0 12 1 * *"),
+        ("At 17:30 every day, remind me to stretch", "30 17 * * *"),
+        ("Water the plants on Tuesdays at 6 p.m.", "0 18 * * 2"),
+        ("Remind me every weekday at 7:30 to stretch", ""),
+        ("Remind me on Monday at 9am to call Sam", ""),
+        ("Remind me every day to leave at 5pm", ""),
+        // Several days.
+        ("Gym every monday and wednesday at 5pm", "0 17 * * 1,3"),
+        (
+            "Gym every monday, wednesday and friday at 5pm",
+            "0 17 * * 1,3,5",
+        ),
+        ("Gym at 5pm every friday and every monday", "0 17 * * 1,5"),
+        ("Gym every monday through friday at 5pm", "0 17 * * 1-5"),
+        ("Gym on saturdays and sundays at 9am", "0 9 * * 0,6"),
+        (
+            "Gym every weekday and saturday at 5pm",
+            "0 17 * * 1,2,3,4,5,6",
+        ),
+        ("Gym every friday to monday at 5pm", ""),
+        ("Gym every tuesday or thursday at 5pm", ""),
+        ("Gym at 5pm every friday, mon", ""),
+        ("Gym every monday at 5pm and wednesday at 6pm", ""),
+        ("Gym every weekday except friday at 5pm", ""),
+        ("Gym every other friday at 9am", ""),
+        // The part of the day settles the hour, or the hour stays open.
+        ("Lock up at 12 every night", "0 0 * * *"),
+        ("Lock up every night at 9", "0 21 * * *"),
+        ("Lock up every night at 1am", "0 1 * * *"),
+        ("Lock up every monday evening at 6:15", "15 18 * * 1"),
+        ("Lock up every afternoon at 12:30", "30 12 * * *"),
+        ("Lock up every night at 2", ""),
+        ("Lock up every sunday night at 12:30", ""),
+        ("Lock up every sunday at midnight", ""),
+        ("Lock up every morning at 7pm", ""),
+        ("Lock up every day at 12", ""),
+        // More than one time, or only for a while.
+        ("Stretch every monday at 5pm to 6pm", ""),
+        ("Stretch every day at 9am and at 5pm", ""),
+        ("Stretch every day at 9am for two weeks", ""),
+        ("Stretch every day at 9am starting january", ""),
+        ("Stretch every day at 9am in march", ""),
+        ("Stretch every day at 9am until friday", ""),
+        ("Stretch every day at 9am Pacific", ""),
+        ("Stretch biweekly, every friday at 9am", ""),
+        // Every so many minutes or hours.
+        ("Drink water every 2 hours", "0 */2 * * *"),
+        ("Drink water every hour", "0 * * * *"),
+        ("Drink water every 5 hours", ""),
+        ("Drink water every hour during the morning", ""),
+        ("Drink water every hour from 9am to 5pm", ""),
+        ("Drink water every hour and a half", ""),
+        ("Drink water every 10 minutes on weekdays", ""),
+        ("Drink water every hour on mondays", ""),
+    ];
+    for (request, when) in cases {
+        assert_eq!(
+            explicit_time(request)?.unwrap_or_default(),
+            when,
+            "{request}"
+        );
+    }
     Ok(())
 }
 impl Proposal {
@@ -183,7 +451,7 @@ impl Proposal {
             message: get("message"),
         };
         ensure!(
-            matches!(p.action.as_str(), "reminder" | "system_check" | "report"),
+            ACTIONS.contains(&p.action.as_str()),
             "Only reminder, system_check or report"
         );
         ensure!(
@@ -572,4 +840,17 @@ fn management_keeps_due_jobs_and_results() -> Result<()> {
     assert_eq!(due(&mut db, at + 120, &sample)?.len(), 1);
     assert_eq!(activity(&db, 2)?[0].1, "second");
     Ok(())
+}
+
+#[test]
+fn the_engine_is_told_what_a_routine_accepts() {
+    let specs = crate::tools::specs();
+    let schedule = specs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "schedule")
+        .unwrap();
+    let fields = &schedule["function"]["parameters"]["properties"];
+    assert_eq!(fields["action"]["enum"], json!(ACTIONS));
 }

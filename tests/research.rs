@@ -189,12 +189,10 @@ async fn research_requests() {
         "Fact check intent-fixture blank-draft",
         "Look up intent-fixture structured",
     ] {
+        // The model never asks for the search, so Twyn makes it. Nothing else runs.
         let (answer, asks, starts) = fixture(question).await;
-        assert_eq!((asks, starts), (0, 0));
-        assert!(
-            answer.contains("source") && !answer.contains("invented"),
-            "{answer}"
-        );
+        assert_eq!((asks, starts), (0, 1), "{question}");
+        assert_eq!(answer, "sample", "{question}");
     }
     let (answer, asks, starts) = fixture("Research intent-fixture").await;
     assert_eq!((asks, starts), (0, 1));

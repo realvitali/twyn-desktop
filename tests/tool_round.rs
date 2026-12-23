@@ -300,7 +300,7 @@ async fn verified_file_receipt_survives_restart() {
         .await
         .unwrap();
     assert!(
-        reply.contains("#1") && reply.contains("I saved `") && reply.contains("fixture.txt"),
+        reply.contains("#1") && reply.contains("Saved `") && reply.contains("fixture.txt"),
         "{reply}"
     );
     assert!(!reply.contains("elsewhere") && !reply.contains("120 GB"));

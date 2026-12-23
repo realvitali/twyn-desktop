@@ -939,6 +939,128 @@ fn explanation_only(t: &str) -> bool {
             && !t.contains("using "))
 }
 
+/// "What does budget.csv say about rent?" may need a file or a page read first. Nothing may be
+/// run or changed.
+fn may_read(t: &str) -> bool {
+    ["what does ", "what do ", "what happens "].iter().any(|p| {
+        t.strip_prefix(p)
+            .is_some_and(|rest| !explanation_only(rest))
+    }) && !t
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "you" | "command"))
+}
+
+/// Words handed over to be reworded, a poem to write or a thank-you. Tools only get in the way.
+fn wording_only(t: &str) -> bool {
+    const THANKS: &str = "thanks thank thx you so very much a lot that this it was is s helped helps \
+        helpful worked works me for the your help all really great perfect again";
+    let edit = t.strip_prefix("please ").unwrap_or(t);
+    if ["write ", "tell me "].iter().any(|p| edit.starts_with(p))
+        && t.split(|c: char| !c.is_alphanumeric())
+            .any(|w| matches!(w, "poem" | "haiku" | "limerick" | "joke" | "story"))
+    {
+        return !["file", "folder", "save", "search", "note"]
+            .iter()
+            .any(|w| t.contains(w));
+    }
+    if [
+        "make this ",
+        "make it ",
+        "rewrite",
+        "reword",
+        "rephrase",
+        "shorten",
+        "proofread",
+        "polish",
+        "fix the grammar",
+        "fix my grammar",
+        "fix the spelling",
+        "fix this sentence",
+        "correct this",
+        "correct the",
+        "summarize this",
+        "summarise this",
+    ]
+    .iter()
+    .any(|p| edit.starts_with(p))
+        && let Some((ask, text)) = edit.split_once(": ")
+    {
+        return text.contains(' ')
+            && !ask.contains(['/', '~', '.'])
+            && !["file", "folder", "save"].iter().any(|w| ask.contains(w));
+    }
+    (t.starts_with("tha") || t.starts_with("thx"))
+        && t.split(|c: char| !c.is_alphanumeric())
+            .all(|w| w.is_empty() || THANKS.split_whitespace().any(|k| k == w))
+}
+
+/// A text file the question names and that exists, so it can be opened before the model answers.
+fn named_file(asked: &str, t: &str) -> Option<std::path::PathBuf> {
+    const TEXT: &[&str] = &[
+        "txt", "md", "csv", "tsv", "json", "log", "toml", "yaml", "yml", "ini", "conf", "xml",
+        "html", "tex", "py", "rs", "js",
+    ];
+    const CHANGES: &str = "write save create make delete remove rename move edit change add append \
+        replace update copy run execute schedule remind install send put clear empty overwrite";
+    if (explanation_only(t) && !may_read(t))
+        || t.split(|c: char| !c.is_alphanumeric())
+            .any(|w| CHANGES.split_whitespace().any(|k| k == w))
+    {
+        return None;
+    }
+    let mut named = asked
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| ",;:?!()".contains(c))
+                .trim_end_matches(['.', '\''])
+        })
+        .filter(|w| {
+            std::path::Path::new(w)
+                .extension()
+                .is_some_and(|e| TEXT.iter().any(|k| e.eq_ignore_ascii_case(k)))
+        });
+    let (name, None) = (named.next()?, named.next()) else {
+        return None;
+    };
+    let mut places = vec![tools::expand(name)];
+    if !name.contains(['/', '\\']) {
+        places.extend(tools::usual_folders().map(|(_, dir)| dir.join(name)));
+    }
+    places.into_iter().find(|p| p.is_file())
+}
+
+/// The lookup a question needs, for a model that answers without making it. A follow-up like
+/// "when did she die?" needs the model to say who is meant.
+fn own_lookup(asked: &str, t: &str, url: Option<&str>) -> Option<Value> {
+    if let Some(url) = url {
+        return Some(json!({"function":{"name":"fetch_url","arguments":{"url":url}}}));
+    }
+    // "Fact check this: ..." already says what "this" is.
+    let subject = t.split_once(": ").map_or(t, |(_, rest)| rest);
+    let follow_up = subject.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        matches!(
+            w,
+            "it" | "its"
+                | "this"
+                | "that"
+                | "these"
+                | "those"
+                | "he"
+                | "him"
+                | "his"
+                | "she"
+                | "her"
+                | "they"
+                | "them"
+                | "their"
+                | "there"
+                | "then"
+                | "one"
+        )
+    });
+    (!follow_up).then(|| json!({"function":{"name":"web_search","arguments":{"query":asked}}}))
+}
+
 fn compound_request(t: &str) -> bool {
     let t = t.trim_end_matches(['?', '.', '!']);
     t.contains([',', ';', '&', '+', '?'])
@@ -1025,7 +1147,18 @@ fn gpu_topic(text: &str) -> bool {
 fn machine_probe(asked: &str, previous: Option<&str>, os: &str) -> Option<&'static str> {
     let accepted = accepted_check(asked, previous);
     let t = intent_text(accepted.unwrap_or(asked));
-    if explanation_only(&t) || (accepted.is_none() && compound_request(&t)) {
+    if explanation_only(&t) {
+        return None;
+    }
+    if accepted.is_none() && plain::only_a_reading(&t) {
+        if plain::asks_what_is_busy(&t) {
+            return Some(process_command(os));
+        }
+        if let Some(command) = obvious_command(asked, os) {
+            return Some(command);
+        }
+    }
+    if accepted.is_none() && compound_request(&t) {
         return None;
     }
     let direct = accepted.is_some()
@@ -1150,6 +1283,7 @@ fn obvious_command(asked: &str, os: &str) -> Option<&'static str> {
         "can you check ",
         "could you check ",
         "how much ",
+        "how many ",
         "how long ",
         "want me to ",
         "do you want me to ",
@@ -1187,33 +1321,44 @@ fn obvious_command(asked: &str, os: &str) -> Option<&'static str> {
         || t.contains("what os")
     {
         4
+    } else if has("hostname") || (has("computer") && (has("name") || has("named") || has("called")))
+    {
+        5
+    } else if (has("cores") || has("threads")) && t.contains("how many") {
+        6
     } else {
         return None;
     };
     Some(system_checks(os)[topic])
 }
 
-fn system_checks(os: &str) -> [&'static str; 5] {
-    const LINUX: [&str; 5] = [
+fn system_checks(os: &str) -> [&'static str; 7] {
+    const LINUX: [&str; 7] = [
         "df -h /",
         "free -h",
         "uptime -p",
         "hostname -I",
         "cat /etc/os-release",
+        "hostname",
+        "nproc",
     ];
-    const MACOS: [&str; 5] = [
+    const MACOS: [&str; 7] = [
         "df -h /",
         "vm_stat",
         "uptime",
         "ipconfig getifaddr en0",
         "sw_vers",
+        "hostname",
+        "sysctl -n hw.logicalcpu",
     ];
-    const WINDOWS: [&str; 5] = [
+    const WINDOWS: [&str; 7] = [
         "Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free",
         "Get-CimInstance Win32_OperatingSystem | Select-Object FreePhysicalMemory, TotalVisibleMemorySize",
         "(Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime",
         "Get-NetIPAddress -AddressFamily IPv4 | Select-Object IPAddress, InterfaceAlias",
         "Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version",
+        "hostname",
+        "(Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors",
     ];
     match os {
         "macos" => MACOS,
@@ -1342,7 +1487,6 @@ fn wants_lookup(asked: &str) -> bool {
         "who was ",
         "who are ",
         "who's ",
-        "who won ",
         "what is ",
         "what's ",
         "whats ",
@@ -1352,6 +1496,8 @@ fn wants_lookup(asked: &str) -> bool {
         "when was ",
         "where is ",
         "tell me about ",
+        "how much does ",
+        "how much do ",
     ];
     let local = t.contains("this computer")
         || t.contains("graphics card")
@@ -1373,7 +1519,26 @@ fn wants_lookup(asked: &str) -> bool {
                     .all(|c| c.is_ascii_digit() || "+-*/^.,()%×÷".contains(c))
             })
     });
-    starts.iter().any(|s| t.starts_with(s)) && !math && !local
+    // "Who wrote X", "Which band recorded Y": small models invent a name when these aren't looked up.
+    let credit = ["who ", "which ", "what "].iter().any(|s| t.starts_with(s))
+        && t.split_whitespace().skip(1).any(|w| {
+            matches!(
+                w,
+                "won"
+                    | "wrote"
+                    | "painted"
+                    | "invented"
+                    | "discovered"
+                    | "directed"
+                    | "founded"
+                    | "composed"
+                    | "sang"
+                    | "recorded"
+            )
+        });
+    // "What does the Coase theorem say?", but not "What does budget.csv say?"
+    let says = t.starts_with("what does ") && t.ends_with(" say") && !t.contains(['.', '/']);
+    (starts.iter().any(|s| t.starts_with(s)) || credit || says) && !math && !local
 }
 
 #[test]
@@ -1408,11 +1573,86 @@ fn instructions_and_compound_questions_skip_single_check_shortcuts() {
 }
 
 #[test]
+fn small_models_get_only_the_tools_a_request_needs() {
+    for asked in [
+        "What does budget.csv say about rent?",
+        "What does the Coase theorem say?",
+    ] {
+        assert!(may_read(&intent_text(asked)), "{asked}");
+    }
+    for asked in [
+        "What does `rm -rf` do?",
+        "What do you do?",
+        "What would happen?",
+        "How does RAM work?",
+    ] {
+        assert!(!may_read(&intent_text(asked)), "{asked}");
+    }
+    for asked in [
+        "Thanks, that helped a lot!",
+        "Make this friendlier: Send me the report.",
+        "Please fix the grammar: he go home",
+        "Write me a two line poem about cats",
+    ] {
+        assert!(wording_only(&intent_text(asked)), "{asked}");
+    }
+    for asked in [
+        "Thanks, now check my disk",
+        "Rewrite notes.txt: make it shorter",
+        "That is my file",
+        "Write a haiku and save it",
+    ] {
+        assert!(!wording_only(&intent_text(asked)), "{asked}");
+    }
+}
+
+#[test]
+fn a_skipped_lookup_is_made_anyway() {
+    let look = |q: &str, url| own_lookup(q, &intent_text(q), url);
+    let call = look("Who is the mayor of Dayton?", None).unwrap();
+    assert_eq!(call["function"]["name"], "web_search");
+    assert_eq!(
+        call["function"]["arguments"]["query"],
+        "Who is the mayor of Dayton?"
+    );
+    assert!(look("Fact check this: the Eiffel Tower is in Berlin", None).is_some());
+    assert!(look("When did she die?", None).is_none());
+    let page = look("What does this say?", Some("https://twyn.chat")).unwrap();
+    assert_eq!(page["function"]["arguments"]["url"], "https://twyn.chat");
+}
+
+#[test]
+fn a_named_file_is_opened_first() {
+    let path = std::env::temp_dir().join(format!("twyn-named-{}.txt", std::process::id()));
+    std::fs::write(&path, "Dentist on Thursday").unwrap();
+    let ask = |q: String| named_file(&q, &intent_text(&q));
+    let at = path.display();
+    assert_eq!(
+        ask(format!("When is my dentist appointment? It's in {at}.")),
+        Some(path.clone())
+    );
+    for q in [
+        format!("Add milk to {at}"),
+        format!("Don't open {at}"),
+        format!("Compare {at} with {at}"),
+        "What's in missing-file.txt?".into(),
+    ] {
+        assert_eq!(ask(q.clone()), None, "{q}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn factual_questions_can_contain_numbers() {
     for asked in [
+        "Which team won the 2024 World Series?",
         "Who won the 2024 election?",
+        "Who wrote The Hobbit?",
+        "Which band recorded Abbey Road?",
+        "What does the Coase theorem say?",
         "What is Apollo 11?",
         "Please look up GPU prices",
+        "How much does the Steam Deck cost now?",
         "Could you please fact-check this: 2020 was a leap year",
     ] {
         assert!(wants_lookup(asked), "{asked}");
@@ -1422,9 +1662,30 @@ fn factual_questions_can_contain_numbers() {
         "Who are you?",
         "What is 2+2?",
         "What's my GPU?",
+        "How much does my disk hold?",
+        "Which file recorded my notes?",
+        "What does budget.csv say?",
+        "Who should bring dessert?",
     ] {
         assert!(!wants_lookup(asked), "{asked}");
     }
+}
+
+/// Instructions carry example figures. These words claim one for this computer instead.
+fn has_reading(text: &str) -> bool {
+    let t = text.to_ascii_lowercase().replace('’', "'");
+    [
+        "you have ",
+        "you've got ",
+        "you currently ",
+        "your computer has ",
+        "your system has ",
+        "your disk has ",
+        "your disk is ",
+        "right now",
+    ]
+    .iter()
+    .any(|s| t.contains(s))
 }
 
 // Older prompts included this annotation in assistant history. Some models
@@ -1472,9 +1733,13 @@ struct Evidence {
     removals: Vec<String>,
     scheduled: Vec<String>,
     errors: Vec<String>,
+    /// What each successful tool did, in Twyn's own words.
+    outcomes: Vec<String>,
+    failed: bool,
 }
 
 mod evidence;
+mod plain;
 
 // Don't allow a plausible-looking hardware report to stand in for a reading.
 // General discussion of hardware (e.g. buying advice) is not a local report.
@@ -1558,6 +1823,7 @@ impl Evidence {
 
     fn success(&mut self, name: &str, args: &Value, output: &str) {
         self.succeeded = true;
+        self.outcomes.extend(plain::outcome(name, args, output));
         match name {
             "write_file" => {
                 self.writes.push(tools::arg(args, "path").to_owned());
@@ -1804,6 +2070,23 @@ async fn stream(
     result
 }
 
+/// The tool list sits near the top of the prompt, so changing it between rounds makes the engine
+/// read everything after it again. Send the full list every time and name the usable ones apart.
+fn limit_tools(body: &mut Value, all: Value) {
+    let usable = body["tools"].as_array().cloned().unwrap_or_default();
+    let named: Vec<_> = usable
+        .iter()
+        .map(|t| json!({"type":"function","function":{"name":t["function"]["name"]}}))
+        .collect();
+    if named.is_empty() {
+        body["tool_choice"] = json!("none");
+    } else if named.len() < all.as_array().map_or(0, Vec::len) {
+        body["tool_choice"] =
+            json!({"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":named}});
+    }
+    body["tools"] = all;
+}
+
 async fn stream_reply(
     http: &Client,
     at: &Endpoint,
@@ -1823,6 +2106,10 @@ async fn stream_reply(
     let mut body = at.request(json!({"messages":messages,"tools":specs,"stream":true,
         "temperature":0.3,"top_p":0.9,"repeat_penalty":1.1,"max_tokens":limit,"cache_prompt":true,
         "stream_options":{"include_usage":true}}));
+    // Other servers may not know "allowed_tools", so they still get the short list.
+    if crate::engine::managed(at) {
+        limit_tools(&mut body, tools::specs());
+    }
     fit_request(&mut body, at.context)?;
     let request = http
         .post(format!("{}/v1/chat/completions", at.url))
@@ -2337,11 +2624,7 @@ pub async fn warm_up(
     progress: &crate::download::Progress,
 ) -> Option<f64> {
     let messages = context(&[], "hi");
-    let specs = if tiny_model(&crate::persona::active()) {
-        json!([])
-    } else {
-        tools::specs()
-    };
+    let specs = tools::specs();
     let chars: usize =
         messages.iter().map(|m| m.to_string().len()).sum::<usize>() + specs.to_string().len();
     let expected_ms = (chars as f64 / 3.6 / expected_tps.max(1.0) * 1000.0).max(300.0);
@@ -2406,21 +2689,37 @@ async fn explain_result(
             tx.send(Update::Text(prose(&text, 0)))?;
             return Ok(());
         }
+        if let Some(said) = evidence.summary() {
+            tx.send(Update::Text(said))?;
+            return Ok(());
+        }
         if attempt == 0 {
-            let retry = if !evidence.removals.is_empty() || !evidence.writes.is_empty() {
-                "Describe each verified change in a separate sentence with the exact target in backticks. Mention any unfinished part briefly. Do not use tools."
-            } else if !evidence.readings.is_empty() {
-                "Use one short line per relevant measurement. Keep the original field label, number and unit together. Distinguish used, free and total. Omit deductions, calculations, commands and repeated rows. Explain any requested property that remains unknown."
-            } else {
+            messages.last_mut().unwrap()["content"] = json!(
                 "In one short sentence, explain what remains uncertain and suggest a useful next step. Omit figures, commands, raw errors and claims that you performed actions. Do not use tools."
-            };
-            messages.last_mut().unwrap()["content"] = json!(retry);
+            );
         }
     }
     tx.send(Update::Step(
         "! No reliable summary. Review Activity before trying again.".into(),
     ))?;
     Ok(())
+}
+
+/// The model's closing words were rejected. What the tools confirmed is already known, so it's
+/// shown as it is. Asking again costs a weak laptop a minute and usually fails the same way.
+async fn finish(
+    http: &Client,
+    at: &Endpoint,
+    messages: &mut Vec<Value>,
+    evidence: &Evidence,
+    tx: &UnboundedSender<Update>,
+) -> Result<()> {
+    if let Some(said) = evidence.summary() {
+        tx.send(Update::Clear)?;
+        tx.send(Update::Text(said))?;
+        return Ok(());
+    }
+    explain_result(http, at, messages, evidence, tx).await
 }
 
 fn read_only_command(cmd: &str) -> bool {
@@ -2491,15 +2790,21 @@ pub async fn agent(
     } else {
         tiny_model(&at.model)
     };
-    if tiny && let Some(system) = messages.first_mut().filter(|m| m["role"] == "system") {
+    // Twyn's own tiny models already have this in their instructions.
+    if tiny
+        && !at.model.is_empty()
+        && let Some(system) = messages.first_mut().filter(|m| m["role"] == "system")
+    {
         let original = system["content"].as_str().unwrap_or_default();
         system["content"] = json!(format!(
             "{original}\nTake one step at a time. Call at most one tool, wait for its result, then answer briefly. Never guess a measurement or claim success without confirmation."
         ));
     }
     let explicit_search = explicit_lookup(&lower);
+    let may_read = may_read(&lower);
     let text_only = small_talk(&lower)
-        || explanation_only(&lower)
+        || (explanation_only(&lower) && !may_read)
+        || wording_only(&lower)
         || lower.starts_with("should i ")
         || (affirmative(&lower)
             && last.is_some_and(|s| s.contains('?') && accepted_check(&asked, last).is_none()));
@@ -2526,6 +2831,12 @@ pub async fn agent(
     } else {
         machine_probe(&asked, last, std::env::consts::OS)
     };
+    let file =
+        if text_only || must_look || probe.is_some() || !crate::abilities::enabled("read_file") {
+            None
+        } else {
+            named_file(&asked, &lower)
+        };
     let lookup = if url.is_some() {
         "fetch_url"
     } else {
@@ -2582,6 +2893,8 @@ pub async fn agent(
         let allowed = |name: &Value| {
             if must_look {
                 name == lookup || (has_sources && (name == "web_search" || name == "fetch_url"))
+            } else if may_read {
+                name == "read_file" || name == "web_search" || name == "fetch_url"
             } else {
                 !text_only
             }
@@ -2592,7 +2905,13 @@ pub async fn agent(
                 vec![json!({"function":{"name":"run_command","arguments":{"command":command}}})],
                 false,
             )
-        } else if must_look || text_only {
+        } else if let Some(path) = file.as_ref().filter(|_| step == 0) {
+            (
+                String::new(),
+                vec![json!({"function":{"name":"read_file","arguments":{"path":path}}})],
+                false,
+            )
+        } else if must_look || text_only || may_read {
             let mut specs = tools::specs();
             specs
                 .as_array_mut()
@@ -2621,17 +2940,23 @@ pub async fn agent(
         }
         // Enforce the offered tool set even if a provider ignores it. No
         // unsourced draft may reach any of the tool-free answer paths below.
-        let outside_intent = calls.iter().any(|c| !allowed(&c["function"]["name"]));
-        if must_look && !has_sources && (calls.is_empty() || outside_intent) {
+        let outside = |calls: &[Value]| calls.iter().any(|c| !allowed(&c["function"]["name"]));
+        if must_look && !has_sources && (calls.is_empty() || outside(&calls)) {
             if nudged {
                 return no_source(tx, "I couldn’t complete the lookup.");
             }
             nudged = true;
-            messages.push(json!({"role":"user","content":format!(
-                "Please call {lookup} first. Use only its results to answer my request.")}));
-            continue;
+            let Some(call) = own_lookup(&asked, &lower, url) else {
+                messages.push(json!({"role":"user","content":format!(
+                    "Please call {lookup} first. Use only its results to answer my request.")}));
+                continue;
+            };
+            tx.send(Update::Log(format!(
+                "· model didn't look; running {lookup}"
+            )))?;
+            calls = vec![call];
         }
-        if outside_intent {
+        if outside(&calls) {
             messages.push(json!({"role":"user","content":"I only asked for information. Explain it directly without taking any action."}));
             return explain_result(&http, &at, &mut messages, &evidence, tx).await;
         }
@@ -2662,8 +2987,9 @@ pub async fn agent(
                 "name": "run_command", "arguments": {"command": command}}})];
         }
         if calls.is_empty() {
-            if evidence.unsupported_reading(&text) || text.trim().is_empty() {
-                return explain_result(&http, &at, &mut messages, &evidence, tx).await;
+            let example = text_only && !has_reading(&text);
+            if (!example && evidence.unsupported_reading(&text)) || text.trim().is_empty() {
+                return finish(&http, &at, &mut messages, &evidence, tx).await;
             }
             if step == 0
                 && !must_look
@@ -2719,7 +3045,7 @@ pub async fn agent(
                 continue;
             }
             if fake {
-                return explain_result(&http, &at, &mut messages, &evidence, tx).await;
+                return finish(&http, &at, &mut messages, &evidence, tx).await;
             } else if !on_screen {
                 // Held back while it was checked: it passed, so it's shown now.
                 tx.send(Update::Clear)?;
@@ -2912,6 +3238,7 @@ pub async fn agent(
             if ok {
                 evidence.success(name, args, &out);
             } else if status == Outcome::Failed {
+                evidence.failed = true;
                 evidence.errors.extend(
                     out.lines()
                         .map(str::trim)
@@ -2921,6 +3248,14 @@ pub async fn agent(
                 );
             }
             progressed |= ok;
+            if ok
+                && probe.is_some()
+                && let Some(said) = plain::reading(tools::arg(args, "command"), &out)
+            {
+                tx.send(Update::Clear)?;
+                tx.send(Update::Text(said))?;
+                return Ok(());
+            }
             if ok && matches!(name, "web_search" | "fetch_url") {
                 has_sources = true;
             }
@@ -3214,6 +3549,21 @@ impl Outcome {
 fn prepare_round(calls: &mut [Value], step: usize) -> Result<(), String> {
     if calls.len() > MAX_BATCH {
         return Err("Too many tool requests.".into());
+    }
+    if let Some(home) = dirs::home_dir().filter(|h| !h.to_string_lossy().contains(' ')) {
+        for call in calls.iter_mut() {
+            let args = &mut call["function"]["arguments"];
+            // A guess must never decide what gets changed or deleted by a command.
+            let command = tools::arg(args, "command");
+            if !command.is_empty() && !read_only_command(command) {
+                continue;
+            }
+            for key in ["path", "command"] {
+                if let Some(said) = args.get(key).and_then(Value::as_str) {
+                    args[key] = json!(tools::real_home(said, &home.to_string_lossy()));
+                }
+            }
+        }
     }
     let mut ids = std::collections::HashSet::new();
     let mut unique = std::collections::HashSet::new();
@@ -3615,7 +3965,41 @@ fn calls_in_text(text: &str) -> Vec<Value> {
             calls.push(json!({"function": {"name": name, "arguments": args}}));
         }
     }
+    // LFM and Qwen 3.5 write <function=web_search>. The name is enough to drop such a reply, so the
+    // arguments are left out.
+    if calls.is_empty() {
+        calls.extend(text.split("<function=").skip(1).filter_map(|call| {
+            let name = call.split('>').next()?.trim();
+            tools::is_tool(name).then(|| json!({"function": {"name": name, "arguments": {}}}))
+        }));
+    }
     calls
+}
+
+#[test]
+fn every_round_sends_the_same_tool_list() {
+    let all = tools::specs();
+    let search: Vec<_> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["function"]["name"] == "web_search")
+        .cloned()
+        .collect();
+    for (offered, choice) in [
+        (all.clone(), Value::Null),
+        (json!([]), json!("none")),
+        (
+            json!(search),
+            json!({"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":[
+            {"type":"function","function":{"name":"web_search"}}]}}),
+        ),
+    ] {
+        let mut body = json!({"tools": offered});
+        limit_tools(&mut body, all.clone());
+        assert_eq!(body["tools"], all);
+        assert_eq!(body["tool_choice"], choice);
+    }
 }
 
 #[test]
@@ -3854,6 +4238,8 @@ fn finds_tool_calls_wrapped_in_tags() {
     assert_eq!(calls[0]["function"]["name"], "web_search");
     assert_eq!(calls[0]["function"]["arguments"]["query"], "twyn.chat");
     assert!(calls_in_text("Here is some JSON: {\"a\": 1}").is_empty());
+    let xml = "<tool_call>\n<function=web_search>\n<parameter=query>\ntwyn\n</parameter>\n</function>\n</tool_call>";
+    assert_eq!(calls_in_text(xml)[0]["function"]["name"], "web_search");
 }
 
 #[test]

@@ -92,7 +92,15 @@ pub fn specs() -> Value {
     TOOLS
         .iter()
         .filter(|t| crate::abilities::enabled(t.name))
-        .map(|t| spec(t.name, t.desc, t.params))
+        .map(|t| {
+            let mut spec = spec(t.name, t.desc, t.params);
+            if t.name == "schedule" {
+                // The engine keeps the model to these.
+                spec["function"]["parameters"]["properties"]["action"]["enum"] =
+                    json!(crate::routines::ACTIONS);
+            }
+            spec
+        })
         .collect()
 }
 
@@ -309,6 +317,52 @@ pub fn expand(p: &str) -> PathBuf {
     }
 }
 
+/// Small models write "/home/username" or "/Users/you" for a home folder they were told.
+/// A home that doesn't exist here becomes the real one, before anything is approved or run.
+pub fn real_home(text: &str, home: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((at, root)) = ["/home/", "/Users/"]
+        .iter()
+        .filter_map(|root| Some((rest.find(root)?, root)))
+        .min()
+    {
+        let after = &rest[at + root.len()..];
+        let end = after
+            .find(|c: char| !c.is_alphanumeric() && !"._-<>$".contains(c))
+            .unwrap_or(after.len());
+        let end = at + root.len() + end;
+        // "/mnt/home/x" is some other folder.
+        let whole = !rest[..at].ends_with(|c: char| c.is_alphanumeric() || "._-~".contains(c));
+        let guess = &rest[at..end];
+        out.push_str(&rest[..at]);
+        out.push_str(
+            if whole && guess != *root && !std::path::Path::new(guess).exists() {
+                home
+            } else {
+                guess
+            },
+        );
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
+#[test]
+fn a_made_up_home_becomes_the_real_one() {
+    for (said, meant) in [
+        ("ls -1 /home/username/Pictures", "ls -1 /srv/sam/Pictures"),
+        (
+            "cat '/Users/<you>/a.txt' /home/your-name",
+            "cat '/srv/sam/a.txt' /srv/sam",
+        ),
+        ("/mnt/home/username/a.txt", "/mnt/home/username/a.txt"),
+        ("ls /home/ /tmp", "ls /home/ /tmp"),
+    ] {
+        assert_eq!(real_home(said, "/srv/sam"), meant);
+    }
+}
+
 /// Keep tool output small enough for a 4k context on tiny models.
 fn clip(s: &str, max: usize) -> String {
     let s = s.trim();
@@ -391,13 +445,75 @@ pub(crate) async fn outcome(
     }
 }
 
+/// Downloads and the like. Small Linux setups have no list of these, so the plain name is used.
+pub fn usual_folders() -> [(&'static str, PathBuf); 6] {
+    let home = dirs::home_dir().unwrap_or_default();
+    [
+        ("Downloads", dirs::download_dir()),
+        ("Documents", dirs::document_dir()),
+        ("Desktop", dirs::desktop_dir()),
+        ("Pictures", dirs::picture_dir()),
+        ("Music", dirs::audio_dir()),
+        ("Videos", dirs::video_dir()),
+    ]
+    .map(|(name, dir)| (name, dir.unwrap_or_else(|| home.join(name))))
+}
+
 /// Small models often "read" a folder; treat that as listing it.
 fn read_path(p: &str) -> Result<String, String> {
-    if expand(p).is_dir() {
+    let mut path = expand(p);
+    if !path.exists() {
+        path = in_usual_folder(&path, &usual_folders()).unwrap_or(path);
+    }
+    let p = &path.to_string_lossy();
+    if path.is_dir() {
         list_dir(p)
     } else {
         read_file(p)
     }
+}
+
+/// They also get the way there wrong: "/home/sam/files/downloads/a.txt" means Downloads/a.txt.
+fn in_usual_folder(path: &std::path::Path, usual: &[(&str, PathBuf)]) -> Option<PathBuf> {
+    let mut parts = path.components();
+    while let Some(part) = parts.next() {
+        let part = part.as_os_str().to_string_lossy();
+        let part = part.trim_start_matches('~');
+        let folder = usual
+            .iter()
+            .find(|(name, _)| part.eq_ignore_ascii_case(name));
+        if let Some((_, dir)) = folder {
+            return Some(dir.join(parts.as_path())).filter(|p| p.exists());
+        }
+    }
+    None
+}
+
+#[test]
+fn a_wrong_home_folder_still_finds_downloads() {
+    let home = std::env::temp_dir().join(format!("twyn-usual-{}", std::process::id()));
+    let downloads = home.join("Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    std::fs::write(downloads.join("a.txt"), "hi").unwrap();
+    let usual = [
+        ("Downloads", downloads.clone()),
+        ("Music", home.join("Music")),
+    ];
+    let find = |p: &str| in_usual_folder(std::path::Path::new(p), &usual);
+    assert_eq!(find("/home/user/downloads"), Some(downloads.join("")));
+    assert_eq!(find("/home/sam/~Downloads"), Some(downloads.join("")));
+    assert_eq!(
+        find("/Users/me/Downloads/a.txt"),
+        Some(downloads.join("a.txt"))
+    );
+    for missing in [
+        "/home/user/Downloads/b.txt",
+        "/home/user/Music",
+        "/etc/a.txt",
+    ] {
+        assert_eq!(find(missing), None, "{missing}");
+    }
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 /// One line for the chat's action trail: what came back, in plain words.
